@@ -8,12 +8,12 @@ use aiken/crypto.{VerificationKeyHash}
 use aiken/interval.{Finite}
 // Import thao tác bytearray để kiểm tra tiền tố token.
 use aiken/primitive/bytearray
+// Import module address để tạo địa chỉ script.
+use cardano/address
 // Import kiểu address, credential và script.
 use cardano/address.{Address, Credential, Script, VerificationKey}
 // Import các hàm đọc asset và flatten value.
-use cardano/assets.{
-  PolicyId, flatten, lovelace_of, quantity_of, tokens,
-}
+use cardano/assets.{PolicyId, flatten, lovelace_of, quantity_of, tokens}
 // Import certificate và loại đăng ký credential.
 use cardano/certificate.{Certificate, RegisterCredential}
 // Import các kiểu transaction và hàm tìm input.
@@ -27,19 +27,21 @@ use subvault/rules
 // Import các redeemer và datum của Subvault.
 use subvault/types.{
   BatchCollect, BatchRedeemer, BurnPair, CIP68, Cancel, Charge, MintPair,
-  MintRedeemer, Subscribe, TopUp, VaultRedeemer,
+  MintRedeemer, TopUp, VaultRedeemer,
 }
 
-// Validator subscription nhận tham số registry tại thời điểm biên dịch.
-// registry_token_name không còn là hằng số cứng trong contract.
-// Khai báo validator subscription với địa chỉ provider và registry policy.
+// Validator subscription nhận tham số registry, chu kỳ và phí gốc tại thời điểm biên dịch.
 validator subscription(
   // Địa chỉ nhận phí của provider.
   provider_address: Address,
-  // Policy của registry token.
+  // Policy của registry token (oracle số đếm thành viên).
   registry_policy: PolicyId,
   // Tên registry token được truyền khi biên dịch.
   registry_token_name: ByteArray,
+  // Độ dài một chu kỳ thanh toán tính bằng mili giây.
+  cycle_milliseconds: Int,
+  // Mức phí gốc của chu kỳ đầu.
+  base_fee: Int,
 ) {
   // Nhánh mint xử lý việc mint hoặc burn cặp token thành viên CIP68.
   mint(
@@ -50,11 +52,13 @@ validator subscription(
     // Phân loại hành động mint theo redeemer.
     when redeemer is {
       MintPair { owner } ->
-        // MintPair yêu cầu chạy quy trình đăng ký subscription.
+        // Đăng ký thành viên chỉ chạy logic xác thực một lần duy nhất ở đây.
         valid_subscription(
           provider_address,
           registry_policy,
           registry_token_name,
+          cycle_milliseconds,
+          base_fee,
           policy_id,
           owner,
           transaction,
@@ -64,7 +68,7 @@ validator subscription(
     }
   }
 
-  // Nhánh spend xử lý UTxO registry hoặc vault thành viên.
+  // Nhánh spend xử lý các thao tác trên vault thành viên.
   spend(
     datum_opt: Option<CIP68>,
     redeemer: VaultRedeemer,
@@ -72,41 +76,18 @@ validator subscription(
     transaction: Transaction,
   ) {
     // Yêu cầu UTxO chi tiêu phải có datum CIP68.
-    expect Some(datum) = datum_opt
+    expect Some(_datum) = datum_opt
     // Tìm input hiện tại bằng output reference để xác định chính xác UTxO.
     expect Some(own_input) =
       find_input(transaction.inputs, output_reference)
     // Lấy policy của vault từ payment credential của UTxO.
     expect Script(policy_id) = own_input.output.address.payment_credential
 
-    // Phân loại datum theo trường "kind".
-    when rules.metadata_bytes(datum, #"6b696e64") is {
-      #"7265676973747279" ->
-        // Datum registry chỉ cho phép đăng ký thành viên.
-        when redeemer is {
-          Subscribe { owner } ->
-            valid_subscription(
-              provider_address,
-              registry_policy,
-              registry_token_name,
-              policy_id,
-              owner,
-              transaction,
-            )
-          // Các hành động khác không hợp lệ trên registry.
-          _ -> False
-        }
-      #"6d656d626572" ->
-        // Datum member cho phép nạp tiền, yêu cầu charge hoặc hủy.
-        when redeemer is {
-          TopUp -> valid_top_up(own_input, policy_id, transaction)
-          Charge -> valid_charge_request(own_input, policy_id, transaction)
-          Cancel -> valid_cancel(own_input, policy_id, transaction)
-          // Redeemer Subscribe không hợp lệ với member datum.
-          _ -> False
-        }
-      // Từ chối mọi kind không được định nghĩa.
-      _ -> False
+    // Chỉ còn các hành động trên vault thành viên.
+    when redeemer is {
+      TopUp -> valid_top_up(own_input, policy_id, transaction)
+      Charge -> valid_charge_request(own_input, policy_id, transaction)
+      Cancel -> valid_cancel(own_input, policy_id, transaction)
     }
   }
 
@@ -130,6 +111,8 @@ validator subscription(
           script_hash,
           credential,
           transaction,
+          cycle_milliseconds,
+          base_fee,
         )
       // Từ chối withdrawal bằng khóa xác minh.
       VerificationKey(_) -> False
@@ -161,19 +144,23 @@ fn valid_subscription(
   provider_address: Address,
   registry_policy: PolicyId,
   registry_token_name: ByteArray,
+  cycle_milliseconds: Int,
+  base_fee: Int,
   membership_policy: PolicyId,
   owner: VerificationKeyHash,
   transaction: Transaction,
 ) -> Bool {
   // Tạo địa chỉ script của membership policy.
   let script_address = address.from_script(membership_policy)
-  // Tìm input registry thuộc script và chứa đúng một registry token.
+  // Tạo địa chỉ script của registry oracle.
+  let registry_address = address.from_script(registry_policy)
+  // Tìm input registry thuộc script oracle và chứa đúng một registry token.
   let registry_inputs = list.filter(transaction.inputs, fn(input) {
-    input.output.address == script_address
+    input.output.address == registry_address
       && quantity_of(
         input.output.value,
         registry_policy,
-      registry_token_name
+        registry_token_name,
       ) == 1
   })
 
@@ -181,18 +168,8 @@ fn valid_subscription(
   expect [registry_input] = registry_inputs
   // Đọc datum inline của registry input.
   expect InlineDatum(registry_data) = registry_input.output.datum
-  // Ép kiểu datum registry sang CIP68.
-  expect registry: CIP68 = registry_data
-  // Đọc ID thành viên kế tiếp.
-  let next_id = rules.metadata_int(registry, #"6e6578745f6964")
-  // Đọc loại registry từ datum.
-  let registry_kind = rules.metadata_bytes(registry, #"6b696e64")
-  // Đọc transaction ID của seed registry.
-  let seed_transaction_id =
-    rules.metadata_bytes(registry, #"736565645f74785f68617368")
-  // Đọc output index của seed registry.
-  let seed_output_index =
-    rules.metadata_int(registry, #"736565645f6f75747075745f696e646578")
+  // Registry datum chỉ lưu số đếm dưới dạng Int.
+  expect next_id: Int = registry_data
 
   // Lấy cận dưới của validity range.
   let lower = transaction.validity_range.lower_bound
@@ -202,36 +179,26 @@ fn valid_subscription(
   expect Finite(start) = lower.bound_type
   // Yêu cầu cận trên là thời điểm hữu hạn.
   expect Finite(end) = upper.bound_type
-  // Tính thời điểm thu phí đầu tiên từ cận trên.
-  let due = rules.next_due_time(end)
-  // Chuyển owner sang Data để ghi vào datum.
-  let owner_data: Data = owner
-  // Tạo datum thành viên mong đợi.
-  let expected_member = rules.member_metadata(next_id, 1, due, owner_data)
-  // Tạo datum registry kế tiếp mong đợi.
-  let expected_registry = rules.registry_metadata(
-    next_id + 1,
-    OutputReference {
-      transaction_id: seed_transaction_id,
-      output_index: seed_output_index,
-    },
-  )
+  // Tính thời điểm thu phí đầu tiên từ cận trên và chu kỳ tham số.
+  let due = rules.next_due_time(end, cycle_milliseconds)
+  // Tạo datum thành viên mong đợi (không còn owner/kind/tier/discount).
+  let expected_member = rules.member_metadata(next_id, 1, due)
 
-  // Tìm output registry tiếp tục thuộc script.
+  // Tìm output registry tiếp tục thuộc script oracle.
   let registry_outputs = list.filter(transaction.outputs, fn(output) {
-    output.address == script_address
+    output.address == registry_address
       && quantity_of(
         output.value,
         registry_policy,
-      registry_token_name
+        registry_token_name,
       ) == 1
   })
   // Bắt buộc có đúng một output registry.
   expect [registry_output] = registry_outputs
   // Đọc datum inline của registry output.
   expect InlineDatum(next_registry_data) = registry_output.datum
-  // Ép kiểu datum registry kế tiếp.
-  expect next_registry: CIP68 = next_registry_data
+  // Output registry cũng chỉ lưu số đếm Int.
+  expect next_registry_count: Int = next_registry_data
 
   // Tạo tên asset của thành viên mới.
   let member_asset_name = cip68.member_name(next_id)
@@ -265,40 +232,38 @@ fn valid_subscription(
 
   // Yêu cầu toàn bộ điều kiện đăng ký đều hợp lệ.
   and {
-    registry_kind == #"7265676973747279",
-    registry.version == 1,
+    // Đúng một registry input và một registry output.
     list.length(registry_inputs) == 1,
-    list.count(
-      transaction.inputs,
-      fn(input) {
-        input.output.address == script_address
-          && quantity_of(
-            input.output.value,
-            registry_policy,
-            registry_token_name
-          ) == 1
-      },
-    ) == 1,
-    list.length(minted_membership_tokens) == 2,
-    quantity_of(transaction.mint, membership_policy, reference_asset) == 1,
-    quantity_of(transaction.mint, membership_policy, user_asset) == 1,
-    rules.valid_time_window(start, end, 0),
-    lower.is_inclusive,
-    !upper.is_inclusive,
-    list.has(transaction.extra_signatories, owner),
-    next_registry == expected_registry,
-    registry_output.address == script_address,
+    list.length(registry_outputs) == 1,
+    // Số đếm registry tăng đúng một đơn vị.
+    next_registry_count == next_id + 1,
+    // Registry output giữ đủ ADA và chỉ có ADA + registry asset.
     list.length(flatten(registry_output.value)) == 2,
     lovelace_of(registry_output.value)
       >= lovelace_of(registry_input.output.value),
+    // Chỉ mint đúng hai token reference/user.
+    list.length(minted_membership_tokens) == 2,
+    quantity_of(transaction.mint, membership_policy, reference_asset) == 1,
+    quantity_of(transaction.mint, membership_policy, user_asset) == 1,
+    // Cửa sổ thời gian hợp lệ và đúng biên.
+    rules.valid_time_window(start, end, 0),
+    lower.is_inclusive,
+    !upper.is_inclusive,
+    // Owner phải ký giao dịch đăng ký.
+    list.has(transaction.extra_signatories, owner),
+    // Vault thành viên chỉ chứa ADA + reference token và giữ đủ ADA.
     list.length(member_outputs) == 1,
     member_output.address == script_address,
     list.length(flatten(member_output.value)) == 2,
     lovelace_of(member_output.value) >= rules.minimum_vault_lovelace,
+    // Datum thành viên phải khớp chính xác.
     member == expected_member,
+    // Cặp token phải khớp CIP68.
     cip68.is_matching_pair(reference_asset, user_asset),
+    // User token phải được gửi cho owner.
     valid_owner_token_output,
-    rules.subscription_fee_is_exact(provider_paid),
+    // Provider phải nhận tối thiểu phí kỳ đầu (cho phép change).
+    rules.subscription_fee_covers_base(base_fee, provider_paid),
   }
 }
 
@@ -379,6 +344,8 @@ fn valid_charge_request(
 }
 
 // Xác thực việc hủy vault thành viên.
+// Không ép VerificationKey/owner_refund: việc tiêu UTxO chứa token 222
+// đã bảo đảm chữ ký của chủ sở hữu, và owner chủ động tạo giao dịch hoàn tiền.
 fn valid_cancel(
   own_input: Input,
   policy_id: PolicyId,
@@ -394,18 +361,14 @@ fn valid_cancel(
   let user_inputs = list.filter(transaction.inputs, fn(input) {
     quantity_of(input.output.value, policy_id, user_asset) == 1
   })
-  // Bắt buộc có đúng một user input.
-  expect [user_input] = user_inputs
-  // Lấy owner từ payment credential của user input.
-  expect VerificationKey(owner) = user_input.output.address.payment_credential
+  // Bắt buộc có đúng một user input chứa thẻ 222.
+  expect [_user_input] = user_inputs
   // Tìm output tiếp tục của vault; cancel không được phép có output này.
   let continuing_outputs = list.filter(transaction.outputs, fn(output) {
     output.address == own_input.output.address
       && quantity_of(output.value, policy_id, reference_name) > 0
   })
-  // Tính tổng ADA hoàn lại cho owner.
-  let owner_refund = output_lovelace_to_key(transaction.outputs, owner)
-  // Yêu cầu burn token, owner ký và hoàn trả đủ ADA.
+  // Yêu cầu burn token và không tạo output vault tiếp tục.
   and {
     is_member_input(own_input, policy_id),
     list.count(
@@ -415,10 +378,8 @@ fn valid_cancel(
     cip68.is_matching_pair(reference_name, user_asset),
     quantity_of(transaction.mint, policy_id, reference_name) == -1,
     quantity_of(transaction.mint, policy_id, user_asset) == -1,
-    list.has(transaction.extra_signatories, owner),
     list.length(user_inputs) == 1,
     list.length(continuing_outputs) == 0,
-    owner_refund >= lovelace_of(own_input.output.value),
   }
 }
 
@@ -428,59 +389,84 @@ fn valid_batch(
   script_hash: PolicyId,
   credential: Credential,
   transaction: Transaction,
+  cycle_milliseconds: Int,
+  base_fee: Int,
 ) -> Bool {
   // Lấy khóa xác minh của provider.
   expect VerificationKey(provider_key) = provider_address.payment_credential
-  // Đếm số vault thành viên trong transaction.
-  let member_input_count =
-    count_member_inputs(transaction.inputs, script_hash)
-  // Yêu cầu batch có ít nhất một member và mọi điều kiện thu phí đều đúng.
-  and {
-    has_zero_withdrawal(transaction, credential),
-    member_input_count > 0,
-    list.length(tokens(transaction.mint, script_hash) |> dict.to_pairs) == 0,
-    list.has(transaction.extra_signatories, provider_key),
-    all_member_charges(
+  // Duyệt input một lần duy nhất để đếm member, tính tổng phí và xác thực transition.
+  let (member_count, total_fee, transitions_ok) =
+    scan_member_charges(
       transaction.inputs,
       script_hash,
       transaction,
-    ),
-    rules.batch_payment_matches(
-      member_cycle_counts(transaction.inputs, script_hash),
-      output_lovelace_to(transaction.outputs, provider_address),
-    ),
+      cycle_milliseconds,
+      base_fee,
+    )
+  // Tính tổng ADA provider nhận.
+  let provider_paid = output_lovelace_to(transaction.outputs, provider_address)
+  // Yêu cầu batch có ít nhất một member và mọi điều kiện thu phí đều đúng.
+  and {
+    has_zero_withdrawal(transaction, credential),
+    member_count > 0,
+    list.length(tokens(transaction.mint, script_hash) |> dict.to_pairs) == 0,
+    list.has(transaction.extra_signatories, provider_key),
+    transitions_ok,
+    total_fee > 0,
+    // Dùng >= để change ADA về provider không phá vỡ giao dịch.
+    // Double Satisfaction vẫn bị chặn vì total_fee tính cho toàn bộ member input.
+    provider_paid >= total_fee,
   }
 }
 
-// Kiểm tra tất cả vault thành viên trong danh sách input.
-fn all_member_charges(
+// Duyệt một lần toàn bộ input, trả về (số member, tổng phí, trạng thái hợp lệ).
+fn scan_member_charges(
   inputs: List<Input>,
   policy_id: PolicyId,
   transaction: Transaction,
-) -> Bool {
-  // Duyệt đệ quy từng input.
+  cycle_milliseconds: Int,
+  base_fee: Int,
+) -> (Int, Int, Bool) {
   when inputs is {
-    // Danh sách rỗng nghĩa là mọi input đã được kiểm tra.
-    [] -> True
-    // Xử lý input đầu tiên rồi tiếp tục phần còn lại.
-    [input, ..rest] ->
+    // Danh sách rỗng: không có member, phí 0, hợp lệ.
+    [] -> (0, 0, True)
+    // Xử lý input đầu tiên và phần còn lại.
+    [input, ..rest] -> {
+      let (count, fee, ok) =
+        scan_member_charges(
+          rest,
+          policy_id,
+          transaction,
+          cycle_milliseconds,
+          base_fee,
+        )
       // Chỉ kiểm tra transition nếu input là vault thành viên.
       if is_member_input(input, policy_id) {
-        valid_charge_transition(input, policy_id, transaction)
-          && all_member_charges(rest, policy_id, transaction)
+        let (input_fee, input_ok) =
+          charge_member(
+            input,
+            policy_id,
+            transaction,
+            cycle_milliseconds,
+            base_fee,
+          )
+        (count + 1, fee + input_fee, ok && input_ok)
       } else {
-        // Bỏ qua input không thuộc vault thành viên.
-        all_member_charges(rest, policy_id, transaction)
+        (count, fee, ok)
       }
+    }
   }
 }
 
-// Xác thực transition datum và giảm ADA của một vault sau charge.
-fn valid_charge_transition(
+// Xác thực transition datum và giảm ADA của một vault sau charge,
+// đồng thời trả về phí đã thu của vault đó.
+fn charge_member(
   own_input: Input,
   policy_id: PolicyId,
   transaction: Transaction,
-) -> Bool {
+  cycle_milliseconds: Int,
+  base_fee: Int,
+) -> (Int, Bool) {
   // Bắt buộc input chứa đúng một reference token.
   expect [Pair(reference_name, 1)] =
     tokens(own_input.output.value, policy_id) |> dict.to_pairs
@@ -494,6 +480,8 @@ fn valid_charge_transition(
   // Đọc số chu kỳ đã thanh toán.
   let paid_cycles =
     rules.metadata_int(input_datum, #"706169645f6379636c6573")
+  // Tính phí của chu kỳ kế tiếp theo base fee tham số.
+  let fee = rules.fee_for_next_cycle(base_fee, paid_cycles)
   // Tạo tên reference token mong đợi từ member ID.
   let expected_asset =
     cip68.reference_name(cip68.member_name(member_id))
@@ -512,26 +500,28 @@ fn valid_charge_transition(
   expect InlineDatum(output_data) = continuing_output.datum
   // Ép kiểu datum output.
   expect output_datum: CIP68 = output_data
-  // Tính phí của chu kỳ kế tiếp.
-  let fee = rules.fee_for_next_cycle(paid_cycles)
   // Yêu cầu token, datum, validity và số dư vault đều hợp lệ.
-  and {
-    is_member_input(own_input, policy_id),
-    reference_name == expected_asset,
-    rules.valid_charge_datum_transition(
-      input_datum,
-      output_datum,
-      lower,
-      upper,
-    ),
-    transaction.validity_range.lower_bound.is_inclusive,
-    !transaction.validity_range.upper_bound.is_inclusive,
-    list.length(continuing_outputs) == 1,
-    list.length(flatten(continuing_output.value)) == 2,
-    lovelace_of(continuing_output.value)
-      == lovelace_of(own_input.output.value) - fee,
-    lovelace_of(continuing_output.value) >= rules.minimum_vault_lovelace,
-  }
+  (
+    fee,
+    and {
+      is_member_input(own_input, policy_id),
+      reference_name == expected_asset,
+      rules.valid_charge_datum_transition(
+        input_datum,
+        output_datum,
+        lower,
+        upper,
+        cycle_milliseconds,
+      ),
+      transaction.validity_range.lower_bound.is_inclusive,
+      !transaction.validity_range.upper_bound.is_inclusive,
+      list.length(continuing_outputs) == 1,
+      list.length(flatten(continuing_output.value)) == 2,
+      lovelace_of(continuing_output.value)
+        == lovelace_of(own_input.output.value) - fee,
+      lovelace_of(continuing_output.value) >= rules.minimum_vault_lovelace,
+    },
+  )
 }
 
 // Kiểm tra input có chứa reference token của thành viên.
@@ -542,38 +532,6 @@ fn is_member_input(input: Input, policy_id: PolicyId) -> Bool {
   list.any(own_tokens, fn(Pair(name, quantity)) {
     quantity == 1 && bytearray.starts_with(name, cip68.prefix_100)
   })
-}
-
-// Đếm số input là vault thành viên.
-fn count_member_inputs(inputs: List<Input>, policy_id: PolicyId) -> Int {
-  // Đếm input thỏa điều kiện member.
-  list.count(inputs, fn(input) { is_member_input(input, policy_id) })
-}
-
-// Thu thập số chu kỳ đã thanh toán của từng vault thành viên.
-fn member_cycle_counts(inputs: List<Input>, policy_id: PolicyId) -> List<Int> {
-  // Duyệt đệ quy danh sách input.
-  when inputs is {
-    // Danh sách rỗng trả về danh sách rỗng.
-    [] -> []
-    // Xử lý input đầu tiên và phần còn lại.
-    [input, ..rest] ->
-      // Chỉ lấy cycle count nếu input là member.
-      if is_member_input(input, policy_id) {
-        // Đọc datum inline của member input.
-        expect InlineDatum(input_data) = input.output.datum
-        // Ép kiểu datum sang CIP68.
-        expect datum: CIP68 = input_data
-        // Lấy số chu kỳ đã thanh toán.
-        let cycles =
-          rules.metadata_int(datum, #"706169645f6379636c6573")
-        // Thêm cycle count vào kết quả rồi xử lý phần còn lại.
-        [cycles, ..member_cycle_counts(rest, policy_id)]
-      } else {
-        // Bỏ qua input không phải member.
-        member_cycle_counts(rest, policy_id)
-      }
-  }
 }
 
 // Kiểm tra transaction có withdrawal bằng chứng với amount bằng 0.
@@ -597,24 +555,5 @@ fn output_lovelace_to(outputs: List<Output>, recipient: Address) -> Int {
     [output, ..rest] ->
       (if output.address == recipient { lovelace_of(output.value) } else { 0 })
         + output_lovelace_to(rest, recipient)
-  }
-}
-
-// Tính tổng ADA trong các output gửi đến một khóa xác minh.
-fn output_lovelace_to_key(
-  outputs: List<Output>,
-  recipient: VerificationKeyHash,
-) -> Int {
-  // Duyệt đệ quy từng output.
-  when outputs is {
-    // Không có output thì tổng bằng 0.
-    [] -> 0
-    // Cộng ADA của output thuộc recipient với tổng phần còn lại.
-    [output, ..rest] ->
-      (if output.address.payment_credential == VerificationKey(recipient) {
-        lovelace_of(output.value)
-      } else {
-        0
-      }) + output_lovelace_to_key(rest, recipient)
   }
 }

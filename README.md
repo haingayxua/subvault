@@ -105,13 +105,18 @@ Xác minh transaction đã được block
 
 ### Dữ liệu on-chain
 
-- Registry token được mint bởi registry policy.
+- Registry token được mint một lần bởi registry policy (one-shot).
+- Policy ID của registry được tham số hóa bằng seed UTxO, nên chỉ tồn tại một
+  registry token duy nhất cho mỗi seed.
+- Registry UTxO nằm tại địa chỉ của registry script và giữ datum là số đếm
+  thành viên kế tiếp (kiểu `Int`).
 - Mỗi membership vault chứa CIP-68 `#100` reference token và inline datum.
 - Holder nhận CIP-68 `#222` user token để xác định quyền sở hữu.
-- Datum lưu: member ID, số chu kỳ đã trả, thời điểm thu phí kế tiếp, tier,
-  discount, owner, tên và image metadata.
-- Provider address và registry policy ID được nhúng vào script khi build
-  deployment.
+- Datum vault chỉ lưu: `member_id`, `paid_cycles`, `next_charge_at`, `name` và
+  `image`. Tier và discount được tính off-chain từ `paid_cycles`, không còn
+  lưu trong datum.
+- Provider address, registry policy ID, chu kỳ và phí gốc được nhúng vào script
+  khi build deployment.
 
 ## Yêu cầu
 
@@ -156,6 +161,8 @@ Tạo `.env.local` ở thư mục gốc. Không commit file này.
 | Biến | Bắt buộc | Phạm vi | Mô tả |
 | --- | --- | --- | --- |
 | `APP_WALLET_ADDRESS` | Có | Server/client | Địa chỉ payment address của provider trên Preprod. Địa chỉ này được dùng để tham số hóa registry policy và subscription validator. |
+| `REGISTRY_SEED_UTXO` | Có | Server/client | Seed UTxO dạng `<64-hex-tx-hash>#<output-index>`, là một UTxO pure-ADA do provider wallet kiểm soát và chưa bị tiêu. Seed được nhúng vào registry policy để đảm bảo one-shot. |
+| `NEXT_PUBLIC_REGISTRY_SEED_UTXO` | Không* | Client | Bản public của seed UTxO. Nên đặt cùng giá trị với `REGISTRY_SEED_UTXO` để client và server tính ra cùng policy ID. |
 | `NEXT_PUBLIC_APP_WALLET_ADDRESS` | Không* | Client | Bản public của provider address. Có thể dùng thay `APP_WALLET_ADDRESS` trong runtime browser; nên đặt cùng giá trị để tránh lệch cấu hình. |
 | `NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID` | Có | Client | Project ID mà MeshJS dùng trong browser để đọc Preprod. Đây là cấu hình public, không phải credential bí mật. |
 | `BLOCKFROST_PREPROD_PROJECT_ID` | Khuyến nghị | Server | Project ID dùng cho API xác minh transaction. Ưu tiên được đọc bởi route server-side. |
@@ -172,7 +179,13 @@ APP_WALLET_ADDRESS="addr_test1..."
 NEXT_PUBLIC_APP_WALLET_ADDRESS="addr_test1..."
 NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID="preprod..."
 BLOCKFROST_PREPROD_PROJECT_ID="preprod..."
+REGISTRY_SEED_UTXO="<64-hex-tx-hash>#0"
+NEXT_PUBLIC_REGISTRY_SEED_UTXO="<64-hex-tx-hash>#0"
 ```
+
+> Chọn seed trước khi build/deploy. Policy ID của registry phụ thuộc seed, nên
+> đổi seed đồng nghĩa với một deployment mới. Sau khi registry được khởi tạo,
+> seed đã bị tiêu và không thể dùng lại.
 
 Provider address phải có payment credential kiểu verification key. Address
 script-based không được hỗ trợ cho provider payment key.
@@ -227,8 +240,10 @@ Chỉ provider wallet được cấu hình mới có thể khởi tạo registry
 2. Mở tab **Provider**.
 3. Chọn **Initialize registry**.
 4. Ví ký transaction.
-5. Transaction tiêu một UTxO pure-ADA làm seed one-shot và mint registry token.
-6. Registry datum ghi lại tham chiếu seed và bắt đầu với member ID `1`.
+5. Transaction tiêu seed UTxO đã cấu hình trong `REGISTRY_SEED_UTXO` và mint
+   registry token.
+6. Registry UTxO được gửi tới địa chỉ registry script với datum `Int` bắt đầu
+   từ `1` (member ID kế tiếp).
 
 Sau khi registry được tạo, giao diện chuyển sang trạng thái sẵn sàng.
 
@@ -298,11 +313,13 @@ Tier được tính từ `paid_cycles` trong datum và được cập nhật sau
 
 File: `contract/validators/registry_policy.ak`
 
-- Nhận provider payment key hash và registry token name làm tham số.
-- Chỉ mint đúng một registry token.
-- Yêu cầu provider ký transaction.
-- Yêu cầu seed UTxO trong redeemer thực sự được tiêu.
-- Ghi seed reference vào registry datum.
+- Nhận provider payment key hash, registry token name và seed `OutputReference`
+  làm tham số.
+- Handler `mint` chỉ mint đúng một registry token, yêu cầu provider ký, yêu cầu
+  seed UTxO thực sự được tiêu và ghi datum `Int` khởi tạo bằng `1`.
+- Handler `spend` là oracle cập nhật số đếm: số đếm phải tăng đúng `+1`, output
+  tiếp tục nằm tại địa chỉ registry, giữ nguyên token và phải có cặp CIP-68
+  `#100`/`#222` tương ứng được mint trong cùng transaction.
 - Registry output phải có tối thiểu 2 ADA và chỉ chứa ADA cùng registry token.
 
 ### Subscription validator
@@ -311,19 +328,19 @@ File: `contract/validators/subscription.ak`
 
 Validator xử lý các entrypoint:
 
-- `mint`: mint/burn cặp token CIP-68.
-- `spend`: xử lý registry và member vault.
+- `mint`: mint cặp token CIP-68 khi subscribe và burn cặp khi cancel.
+- `spend`: xử lý TopUp, Charge và Cancel của member vault.
 - `withdraw`: kích hoạt batch collection bằng zero-withdrawal.
 - `publish`: đăng ký reward credential của script.
 
 Các redeemer chính:
 
-- `Subscribe`
-- `TopUp`
-- `Charge`
-- `Cancel`
-- `BurnPair`
-- `BatchCollect`
+- `MintPair` / `BurnPair` (mint)
+- `TopUp`, `Charge`, `Cancel` (spend)
+- `BatchCollect` (withdraw)
+
+Registry oracle dùng redeemer riêng: `MintRegistry` cho handler `mint` và
+`UpdateRegistry` cho handler `spend`.
 
 ### CIP-68
 
@@ -531,7 +548,7 @@ Sau khi deploy:
 │   │   ├── rules.ak              # Rule phí, tier, datum và thời gian
 │   │   └── types.ak              # Kiểu datum/redeemer
 │   ├── validators/
-│   │   ├── registry_policy.ak    # Validator mint registry
+│   │   ├── registry_policy.ak    # Registry one-shot + oracle số đếm
 │   │   ├── subscription.ak       # Validator subscription/vault
 │   │   └── tests/                # Aiken tests
 │   ├── aiken.toml                # Cấu hình Aiken và dependencies

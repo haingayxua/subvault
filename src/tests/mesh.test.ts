@@ -199,7 +199,7 @@ async function createOwnedVault(
 async function fetchRegistryRef(): Promise<string> {
   const deployment = await getDeployment();
   const registry = (
-    await getProvider().fetchAddressUTxOs(deployment.scriptAddress)
+    await getProvider().fetchAddressUTxOs(deployment.registryAddress)
   ).find((utxo) =>
     utxo.output.amount.some(
       (asset) =>
@@ -307,7 +307,7 @@ async function createInitializedBuilder(): Promise<SubvaultTxBuilder> {
   await builder.initialize();
   const deployment = await getDeployment();
   const registry = (
-    await getProvider().fetchAddressUTxOs(deployment.scriptAddress)
+    await getProvider().fetchAddressUTxOs(deployment.registryAddress)
   ).some((utxo) =>
     utxo.output.amount.some(
       (asset) =>

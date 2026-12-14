@@ -277,7 +277,7 @@ export default function SubvaultApp() {
     () => vaults.filter((vault) => {
       const matchesFilter = filter === "all" || vault.status === filter;
       const query = search.trim().toLowerCase();
-      const matchesSearch = !query || `member ${vault.id} ${vault.ownerHash}`.toLowerCase().includes(query);
+      const matchesSearch = !query || `member ${vault.id}`.toLowerCase().includes(query);
       return matchesFilter && matchesSearch;
     }),
     [filter, search, vaults],
@@ -533,6 +533,7 @@ export default function SubvaultApp() {
               {protocolState.kind === "unavailable" && <div className="protocol-state unavailable" role="alert"><Icon name="help" size={17} /><span>{protocolState.message}</span><button className="text-button" onClick={retryVaults}>Retry</button></div>}
               {protocolState.kind === "uninitialized" && <div className="demo-banner"><span className="demo-banner-icon"><Icon name="shield" size={17} /></span><span><b>Registry not initialized</b><span>{protocolState.message}</span></span></div>}
               {protocolState.kind === "ready" && !walletAddress && <div className="demo-banner"><span className="demo-banner-icon"><Icon name="spark" size={17} /></span><span><b>Connect a wallet</b><span>Membership and vault data is read from the Preprod chain. No sample data is displayed.</span></span><button onClick={openWalletSelection}>Connect <Icon name="arrow" size={14} /></button></div>}
+              {protocolState.kind === "ready" && initialized && !selectedMember && <div className="demo-banner"><span className="demo-banner-icon"><Icon name="plus" size={17} /></span><span><b>Top up someone else&apos;s vault</b><span>You can add ADA to any on-chain vault by Member #, even if this wallet does not hold the membership NFT.</span></span><button onClick={openTopUp} disabled={busy || !wallet}>Top up <Icon name="arrow" size={14} /></button></div>}
               {protocolState.kind === "ready" && memberVaults.length > 1 && <label className="filter-button">Membership <select value={selectedMember?.id ?? ""} onChange={(event) => setSelectedMemberId(Number(event.target.value))}>{memberVaults.map((vault) => <option key={vault.id} value={vault.id}>Member #{vault.id}</option>)}</select></label>}
               {protocolState.kind === "ready" && selectedMember ? (
                 <>
@@ -570,7 +571,19 @@ export default function SubvaultApp() {
                   <div className="footnote"><Icon name="shield" size={14} /> The User NFT holder can cancel and receive the remaining ADA balance.</div>
                 </>
               ) : protocolState.kind === "ready" && initialized && walletAddress ? (
-                <section className="section-card"><div className="section-head"><div><h2>No membership found</h2><p>{walletAddress ? "This wallet does not hold a CIP-68 #222 token for a known vault." : "Connect a Preprod wallet to view or create a membership."}</p></div></div></section>
+                <section className="section-card">
+                  <div className="section-head">
+                    <div>
+                      <h2>No membership found</h2>
+                      <p>{walletAddress ? "This wallet does not hold a CIP-68 #222 token for a known vault." : "Connect a Preprod wallet to view or create a membership."}</p>
+                    </div>
+                    <div className="section-actions">
+                      <button className="button button-secondary" disabled={busy || !wallet || !initialized} onClick={openTopUp}>
+                        <Icon name="plus" size={16} />Top up a vault
+                      </button>
+                    </div>
+                  </div>
+                </section>
               ) : null}
             </>
           ) : (
@@ -588,7 +601,7 @@ export default function SubvaultApp() {
               <section className="section-card provider-card">
                 <div className="section-head provider-section-head"><div><h2>Subscription vaults <span className="table-count">{vaults.length}</span></h2><p>Each charge processes exactly one cycle, even if overdue.</p></div><div className="table-tools"><label className="search-box"><span>⌕</span><input aria-label="Search members" placeholder="Search members" value={search} onChange={(event) => { setSearch(event.target.value); setVaultPage(1); }} />{search && <button type="button" aria-label="Clear search" onClick={() => { setSearch(""); setVaultPage(1); }}><Icon name="close" size={13} /></button>}</label><button className={`filter-button ${filter !== "all" ? "filter-active" : ""}`} onClick={() => { setFilter(filter === "all" ? "due" : filter === "due" ? "insufficient" : "all"); setVaultPage(1); }}><Icon name="activity" size={15} />{filter === "all" ? "All status" : filter === "due" ? "Due only" : "Needs funds"}<span className="filter-chevron">⌄</span></button></div></div>
                 <div className="vault-table-wrap"><table className="vault-table"><thead><tr><th>MEMBER</th><th>TIER</th><th>PAID CYCLES</th><th>VAULT BALANCE</th><th>STATUS</th><th>NEXT CHARGE</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
-                  {visibleVaultPage.map((vault) => <tr key={vault.id}><td><span className="member-id"><span className="table-avatar">{String(vault.id).padStart(2, "0")}</span><span><b>Member #{vault.id}</b><small>{vault.ownerHash}</small></span></span></td><td><span className={`tier-label ${vault.tier.toLowerCase()}`}><span />{vault.tier}</span></td><td>{String(vault.cycles).padStart(2, "0")} <span className="muted-cell">cycles</span></td><td><b className="balance-cell">{formatAda(vault.balance)} ₳</b><small className="min-utxo-note">Min. continuing output {formatAda(vault.minimumContinuingLovelace)} ₳</small></td><td><span className={`status-label ${vault.status}`}>{vault.status === "active" ? <><span className="status-dot" />Active</> : vault.status === "due" ? <><span className="status-dot" />Due · funded</> : <><span className="status-dot" />Due · low balance</>}</span></td><td className={vault.status === "active" ? "next-time" : "late-time"}>{vault.status === "active" ? (now === null ? "--:--" : `in ${formatCountdown(vault.nextChargeAt, now)}`) : "Due"}</td><td><button className="row-action" disabled={busy || !isProvider || vault.status !== "due"} onClick={() => collectVault(vault)}>{vault.status === "due" ? "Collect" : <Icon name="more" size={16} />}</button></td></tr>)}
+                  {visibleVaultPage.map((vault) => <tr key={vault.id}><td><span className="member-id"><span className="table-avatar">{String(vault.id).padStart(2, "0")}</span><span><b>Member #{vault.id}</b><small>CIP-68 · 100</small></span></span></td><td><span className={`tier-label ${vault.tier.toLowerCase()}`}><span />{vault.tier}</span></td><td>{String(vault.cycles).padStart(2, "0")} <span className="muted-cell">cycles</span></td><td><b className="balance-cell">{formatAda(vault.balance)} ₳</b><small className="min-utxo-note">Min. continuing output {formatAda(vault.minimumContinuingLovelace)} ₳</small></td><td><span className={`status-label ${vault.status}`}>{vault.status === "active" ? <><span className="status-dot" />Active</> : vault.status === "due" ? <><span className="status-dot" />Due · funded</> : <><span className="status-dot" />Due · low balance</>}</span></td><td className={vault.status === "active" ? "next-time" : "late-time"}>{vault.status === "active" ? (now === null ? "--:--" : `in ${formatCountdown(vault.nextChargeAt, now)}`) : "Due"}</td><td><button className="row-action" disabled={busy || !isProvider || vault.status !== "due"} onClick={() => collectVault(vault)}>{vault.status === "due" ? "Collect" : <Icon name="more" size={16} />}</button></td></tr>)}
                   {visibleVaults.length === 0 && <tr><td className="empty-row" colSpan={7}>No on-chain subscriptions match this filter.</td></tr>}
                 </tbody></table></div>
                 <div className="table-footer"><span>Showing <b>{visibleVaultStart}-{visibleVaultEnd}</b> of {visibleVaults.length} subscriptions</span><nav className="pagination" aria-label="Subscription pages"><button type="button" disabled={currentVaultPage === 1} onClick={() => setVaultPage((page) => Math.max(1, page - 1))}>Previous</button><span aria-current="page">Page {currentVaultPage} of {vaultPageCount}</span><button type="button" disabled={currentVaultPage === vaultPageCount} onClick={() => setVaultPage((page) => Math.min(vaultPageCount, page + 1))}>Next</button></nav><span>Minimum uses Preprod protocol parameters and 2 ADA contract floor <Icon name="help" size={14} /></span></div>

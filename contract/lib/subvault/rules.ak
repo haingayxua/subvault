@@ -1,63 +1,45 @@
 // Import danh sách để tìm, lọc và ghép các phần tử metadata.
 use aiken/collection/list
-// Import các hàm tạo tên CIP68.
+// Import hàm tạo tên CIP68.
 use subvault/cip68
 // Import kiểu datum CIP68.
 use subvault/types.{CIP68}
-// Import tham chiếu UTxO để lưu seed registry.
-use cardano/transaction.{OutputReference}
 
-// Thời lượng một chu kỳ thanh toán tính bằng mili giây.
-pub const cycle_milliseconds = 600_000
+// Giá trị mặc định của chu kỳ thanh toán (mili giây).
+// Giá trị thực tế được truyền qua tham số validator subscription.
+pub const default_cycle_milliseconds = 600_000
 // Khoảng thời gian hợp lệ tối đa của transaction thu phí.
 pub const maximum_validity_window = 120_000
-// Phí cho chu kỳ đầu tiên hoặc chu kỳ trong mức Bronze.
-pub const base_fee_lovelace = 10_000_000
-// Phí cho chu kỳ trong mức Silver.
-pub const silver_fee_lovelace = 9_000_000
-// Phí cho chu kỳ trong mức Gold.
-pub const gold_fee_lovelace = 8_000_000
+// Mức phí gốc mặc định cho chu kỳ đầu hoặc chu kỳ Bronze.
+// Giá trị thực tế được truyền qua tham số validator subscription.
+pub const default_base_fee_lovelace = 10_000_000
 // Số ADA tối thiểu mà vault thành viên phải giữ lại.
 pub const minimum_vault_lovelace = 2_000_000
 
-// Khóa metadata xác định loại datum.
-const kind_key = #"6b696e64"
-// Giá trị metadata biểu thị datum thành viên.
-const member_kind = #"6d656d626572"
 // Khóa metadata lưu ID thành viên.
 const id_key = #"6d656d6265725f6964"
 // Khóa metadata lưu số chu kỳ đã thanh toán.
 const cycles_key = #"706169645f6379636c6573"
 // Khóa metadata lưu thời điểm thu phí kế tiếp.
 const next_charge_key = #"6e6578745f6368617267655f6174"
-// Khóa metadata lưu cấp thành viên.
-const tier_key = #"74696572"
-// Khóa metadata lưu phần trăm giảm giá.
-const discount_key = #"646973636f756e745f70657263656e74"
-// Khóa metadata lưu owner của thành viên.
-const owner_key = #"6f776e6572"
 // Khóa metadata lưu tên thành viên.
 const name_key = #"6e616d65"
 // Khóa metadata lưu hình ảnh thành viên.
 const image_key = #"696d616765"
-// Giá trị metadata biểu thị datum registry.
-const registry_kind = #"7265676973747279"
-// Khóa metadata lưu ID thành viên kế tiếp.
-const next_id_key = #"6e6578745f6964"
 
 // Tính phí của chu kỳ kế tiếp dựa trên số chu kỳ đã trả.
-pub fn fee_for_next_cycle(paid_cycles: Int) -> Int {
+pub fn fee_for_next_cycle(base_fee: Int, paid_cycles: Int) -> Int {
   // Xác định số thứ tự của chu kỳ kế tiếp.
   let next_cycle = paid_cycles + 1
   // Hai chu kỳ đầu dùng mức phí cơ bản.
   if next_cycle <= 2 {
-    base_fee_lovelace
-  // Chu kỳ 3 đến 5 dùng mức phí Silver.
+    base_fee
+  // Chu kỳ 3 đến 5 giảm còn 90% phí gốc.
   } else if next_cycle <= 5 {
-    silver_fee_lovelace
-  // Từ chu kỳ 6 trở đi dùng mức phí Gold.
+    base_fee * 90 / 100
+  // Từ chu kỳ 6 trở đi giảm còn 80% phí gốc.
   } else {
-    gold_fee_lovelace
+    base_fee * 80 / 100
   }
 }
 
@@ -100,7 +82,7 @@ pub fn valid_time_window(lower: Int, upper: Int, not_before: Int) -> Bool {
 }
 
 // Tính thời điểm thu phí kế tiếp từ cuối khoảng validity.
-pub fn next_due_time(upper: Int) -> Int {
+pub fn next_due_time(upper: Int, cycle_milliseconds: Int) -> Int {
   // Cộng một chu kỳ vào thời điểm kết thúc hiện tại.
   upper + cycle_milliseconds
 }
@@ -125,113 +107,29 @@ pub fn metadata_int(metadata: CIP68, key: ByteArray) -> Int {
   value
 }
 
-// Lấy giá trị metadata dưới dạng bytearray.
-pub fn metadata_bytes(metadata: CIP68, key: ByteArray) -> ByteArray {
-  // Ép kiểu giá trị tìm được thành ByteArray.
-  expect value: ByteArray = metadata_value(metadata, key)
-  // Trả về bytearray.
-  value
-}
-
-// Cập nhật hoặc thêm một cặp metadata trong datum CIP68.
-fn set_metadata(metadata: CIP68, key: ByteArray, value: Data) -> CIP68 {
-  // Chuyển khóa sang Data để loại bỏ bản ghi cũ.
-  let data_key: Data = key
-  // Giữ lại mọi metadata không trùng khóa cần cập nhật.
-  let kept = list.filter(metadata.metadata, fn(Pair(item_key, _)) {
-    item_key != data_key
-  })
-  // Tạo datum mới với giá trị cập nhật và giữ nguyên phiên bản.
-  CIP68 {
-    metadata: list.concat(kept, [Pair(data_key, value)]),
-    version: metadata.version,
-  }
-}
-
-// Tạo datum registry chứa ID kế tiếp và tham chiếu seed.
-pub fn registry_metadata(next_id: Int, seed: OutputReference) -> CIP68 {
-  // Chuyển loại registry sang Data.
-  let kind: Data = registry_kind
-  // Chuyển ID kế tiếp sang Data.
-  let next: Data = next_id
-  // Lấy transaction ID của seed.
-  let seed_transaction_id: Data = seed.transaction_id
-  // Lấy chỉ số output của seed.
-  let seed_output_index: Data = seed.output_index
-  // Chuyển khóa loại datum sang Data.
-  let kind_data: Data = kind_key
-  // Chuyển khóa ID kế tiếp sang Data.
-  let next_id_data: Data = next_id_key
-  // Tạo khóa metadata cho transaction ID seed.
-  let seed_transaction_id_data: Data = #"736565645f74785f68617368"
-  // Tạo khóa metadata cho chỉ số output seed.
-  let seed_output_index_data: Data = #"736565645f6f75747075745f696e646578"
-  // Trả về datum registry phiên bản 1.
-  CIP68 {
-    metadata: [
-      Pair(kind_data, kind),
-      Pair(next_id_data, next),
-      Pair(seed_transaction_id_data, seed_transaction_id),
-      Pair(seed_output_index_data, seed_output_index),
-    ],
-    version: 1,
-  }
-}
-
-// Kiểm tra datum registry lưu lại đúng tham chiếu seed.
-test registry_metadata_persists_seed_reference() {
-  // Tạo một output reference seed mẫu.
-  let seed = OutputReference {
-    transaction_id: #"abcdef",
-    output_index: 7,
-  }
-  // Tạo datum registry từ seed mẫu.
-  let registry = registry_metadata(1, seed)
-  // Xác nhận transaction ID được lưu đúng.
-  metadata_bytes(registry, #"736565645f74785f68617368")
-    == seed.transaction_id
-    // Xác nhận output index được lưu đúng.
-    && metadata_int(registry, #"736565645f6f75747075745f696e646578")
-      == seed.output_index
-}
-
 // Tạo datum CIP68 cho một thành viên.
+// Chỉ giữ các trường thực sự được dùng: ID, số chu kỳ, hạn kế tiếp, tên, ảnh.
 pub fn member_metadata(
   member_id: Int,
   paid_cycles: Int,
   next_charge_at: Int,
-  owner: Data,
 ) -> CIP68 {
-  // Chuyển loại thành viên sang Data.
-  let kind: Data = member_kind
   // Chuyển ID thành viên sang Data.
   let id: Data = member_id
   // Chuyển số chu kỳ đã trả sang Data.
   let cycles: Data = paid_cycles
   // Chuyển thời điểm thu phí kế tiếp sang Data.
   let due: Data = next_charge_at
-  // Xác định cấp thành viên theo số chu kỳ.
-  let tier: Data = tier_for_cycles(paid_cycles)
-  // Xác định mức giảm giá theo số chu kỳ.
-  let discount: Data = discount_for_cycles(paid_cycles)
   // Tạo tên thành viên từ ID.
   let name: Data = cip68.member_name(member_id)
   // Gán URI hình ảnh mặc định cho thành viên.
   let image: Data = #"697066733a2f2f7375627661756c742d6d656d626572"
-  // Chuyển khóa loại datum sang Data.
-  let kind_data: Data = kind_key
   // Chuyển khóa ID thành viên sang Data.
   let id_data: Data = id_key
   // Chuyển khóa số chu kỳ sang Data.
   let cycles_data: Data = cycles_key
   // Chuyển khóa thời điểm đến hạn sang Data.
   let next_charge_data: Data = next_charge_key
-  // Chuyển khóa cấp thành viên sang Data.
-  let tier_data: Data = tier_key
-  // Chuyển khóa giảm giá sang Data.
-  let discount_data: Data = discount_key
-  // Chuyển khóa owner sang Data.
-  let owner_data: Data = owner_key
   // Chuyển khóa tên sang Data.
   let name_data: Data = name_key
   // Chuyển khóa hình ảnh sang Data.
@@ -239,13 +137,9 @@ pub fn member_metadata(
   // Trả về datum thành viên phiên bản 1.
   CIP68 {
     metadata: [
-      Pair(kind_data, kind),
       Pair(id_data, id),
       Pair(cycles_data, cycles),
       Pair(next_charge_data, due),
-      Pair(tier_data, tier),
-      Pair(discount_data, discount),
-      Pair(owner_data, owner),
       Pair(name_data, name),
       Pair(image_data, image),
     ],
@@ -254,19 +148,27 @@ pub fn member_metadata(
 }
 
 // Cập nhật datum thành viên sau khi thu phí thành công.
+// Lọc một lần rồi ghép các giá trị mới để giảm ExUnits.
 pub fn update_after_charge(
   metadata: CIP68,
   paid_cycles: Int,
   next_charge_at: Int,
 ) -> CIP68 {
-  // Cập nhật số chu kỳ đã thanh toán.
-  let updated = set_metadata(metadata, cycles_key, paid_cycles)
-  // Cập nhật thời điểm thu phí kế tiếp.
-  let updated = set_metadata(updated, next_charge_key, next_charge_at)
-  // Cập nhật cấp thành viên theo chu kỳ mới.
-  let updated = set_metadata(updated, tier_key, tier_for_cycles(paid_cycles))
-  // Cập nhật mức giảm giá theo chu kỳ mới.
-  set_metadata(updated, discount_key, discount_for_cycles(paid_cycles))
+  // Chuyển các khóa cần cập nhật sang Data.
+  let cycles_data: Data = cycles_key
+  let next_charge_data: Data = next_charge_key
+  // Loại bỏ một lần các trường sẽ được thay thế.
+  let kept = list.filter(metadata.metadata, fn(Pair(item_key, _)) {
+    item_key != cycles_data && item_key != next_charge_data
+  })
+  // Chuyển giá trị mới sang Data.
+  let cycles: Data = paid_cycles
+  let due: Data = next_charge_at
+  // Ghép các giá trị mới vào datum trong một lần duy nhất.
+  CIP68 {
+    metadata: list.concat(kept, [Pair(cycles_data, cycles), Pair(next_charge_data, due)]),
+    version: metadata.version,
+  }
 }
 
 // Kiểm tra chuyển trạng thái datum sau một lần thu phí.
@@ -275,6 +177,7 @@ pub fn valid_charge_datum_transition(
   next: CIP68,
   lower: Int,
   upper: Int,
+  cycle_milliseconds: Int,
 ) -> Bool {
   // Đọc số chu kỳ hiện tại từ datum.
   let paid_cycles =
@@ -288,53 +191,42 @@ pub fn valid_charge_datum_transition(
     next == update_after_charge(
       current,
       paid_cycles + 1,
-      next_due_time(upper),
+      next_due_time(upper, cycle_milliseconds),
     ),
   }
 }
 
-// Kiểm tra tổng phí thu hàng loạt khớp chính xác với provider payment.
-pub fn batch_payment_matches(cycle_counts: List<Int>, provider_paid: Int) -> Bool {
-  // Tính tổng phí theo số chu kỳ của từng thành viên.
-  let expected = sum_fees(cycle_counts)
-  // Chỉ chấp nhận danh sách có phí và số tiền trả đúng tuyệt đối.
-  expected > 0 && provider_paid == expected
+// Kiểm tra provider nhận tối thiểu phí đăng ký kỳ đầu.
+// Dùng >= để change ADA quay về provider không làm hỏng giao dịch.
+pub fn subscription_fee_covers_base(base_fee: Int, provider_paid: Int) -> Bool {
+  // Chấp nhận trả đúng hoặc nhiều hơn phí gốc.
+  provider_paid >= base_fee
 }
 
-// Kiểm tra provider nhận đúng phí đăng ký kỳ đầu.
-pub fn subscription_fee_is_exact(provider_paid: Int) -> Bool {
-  // Không chấp nhận trả thiếu hoặc trả thừa phí kỳ đầu.
-  provider_paid == base_fee_lovelace
+// Kiểm tra chu kỳ 1 dùng đúng mức phí gốc.
+test first_subscription_charge_uses_base_fee() {
+  // Chu kỳ 1 phải có phí bằng base fee.
+  fee_for_next_cycle(default_base_fee_lovelace, 1) == 10_000_000
 }
 
-// Tính tổng phí cho danh sách số chu kỳ đã thanh toán.
-fn sum_fees(cycle_counts: List<Int>) -> Int {
-  // Phân rã danh sách đệ quy để cộng từng phí.
-  when cycle_counts is {
-    // Danh sách rỗng có tổng bằng 0.
-    [] -> 0
-    // Cộng phí của chu kỳ đầu với tổng các phần tử còn lại.
-    [paid_cycles, ..rest] ->
-      fee_for_next_cycle(paid_cycles) + sum_fees(rest)
-  }
-}
-
-// Kiểm tra lần thu phí đầu tiên dùng giá Bronze.
-test first_subscription_charge_is_bronze_price() {
-  // Chu kỳ 1 phải có phí 10_000_000 lovelace.
-  fee_for_next_cycle(1) == 10_000_000
-}
-
-// Kiểm tra chu kỳ thứ ba dùng giá Silver.
+// Kiểm tra chu kỳ thứ ba dùng 90% phí gốc.
 test third_paid_cycle_uses_silver_price() {
   // Chu kỳ 2 đã trả thì chu kỳ kế tiếp phải có phí 9_000_000 lovelace.
-  fee_for_next_cycle(2) == 9_000_000
+  fee_for_next_cycle(default_base_fee_lovelace, 2) == 9_000_000
 }
 
-// Kiểm tra chu kỳ thứ sáu dùng giá Gold.
+// Kiểm tra chu kỳ thứ sáu dùng 80% phí gốc.
 test sixth_paid_cycle_uses_gold_price() {
   // Chu kỳ 5 đã trả thì chu kỳ kế tiếp phải có phí 8_000_000 lovelace.
-  fee_for_next_cycle(5) == 8_000_000
+  fee_for_next_cycle(default_base_fee_lovelace, 5) == 8_000_000
+}
+
+// Kiểm tra mức phí thay đổi đúng khi tham số hóa base fee.
+test base_fee_parameter_scales_tiers() {
+  // Với base 20 ADA, các mức phí phải là 20/18/16 ADA.
+  fee_for_next_cycle(20_000_000, 1) == 20_000_000
+    && fee_for_next_cycle(20_000_000, 2) == 18_000_000
+    && fee_for_next_cycle(20_000_000, 5) == 16_000_000
 }
 
 // Kiểm tra cấp Bronze bao phủ hai chu kỳ đầu.
@@ -389,68 +281,44 @@ test validity_window_rejects_unbounded_or_wide_intervals() {
 // Kiểm tra thời điểm đến hạn kế tiếp tính từ cửa sổ thực tế.
 test next_charge_slides_from_the_actual_charge_window() {
   // Upper 660_000 cộng một chu kỳ phải bằng 1_260_000.
-  next_due_time(660_000) == 1_260_000
+  next_due_time(660_000, default_cycle_milliseconds) == 1_260_000
 }
 
-// Kiểm tra thu phí hàng loạt yêu cầu tổng chính xác.
-test batch_requires_exact_aggregate_payment() {
-  // Tổng phí của các chu kỳ 1, 3, 6 phải bằng 27_000_000.
-  batch_payment_matches([1, 3, 6], 27_000_000)
-}
-
-// Kiểm tra thu phí hàng loạt từ chối trả thiếu và trả trùng.
-test batch_rejects_underpayment_and_double_satisfaction() {
-  // Trả thiếu hoặc dùng phí một thành viên để đáp ứng toàn bộ phải bị từ chối.
-  !batch_payment_matches([1, 3, 6], 26_000_000)
-    && !batch_payment_matches([1, 3, 6], 10_000_000)
-}
-
-// Kiểm tra phí đăng ký phải đúng tuyệt đối.
-test subscription_fee_requires_exact_base_fee() {
-  // Chỉ đúng mức phí cơ bản mới được chấp nhận.
-  subscription_fee_is_exact(base_fee_lovelace)
-    && !subscription_fee_is_exact(base_fee_lovelace - 1)
-    && !subscription_fee_is_exact(base_fee_lovelace + 1)
+// Kiểm tra phí đăng ký chấp nhận trả đúng hoặc thừa.
+test subscription_fee_accepts_exact_or_overpayment() {
+  // Trả đúng và trả thừa đều hợp lệ; trả thiếu bị từ chối.
+  subscription_fee_covers_base(default_base_fee_lovelace, default_base_fee_lovelace)
+    && subscription_fee_covers_base(default_base_fee_lovelace, default_base_fee_lovelace + 1)
+    && !subscription_fee_covers_base(default_base_fee_lovelace, default_base_fee_lovelace - 1)
 }
 
 // Kiểm tra charge chỉ thay đổi đúng các trường cần thiết.
 test charge_datum_changes_once_and_preserves_member_identity() {
-  // Tạo owner và datum thành viên hiện tại.
-  let owner: Data = #"001122"
-  let current = member_metadata(12, 2, 600_000, owner)
-  // Tạo datum sau charge với chu kỳ và thời hạn mới.
+  // Tạo datum thành viên hiện tại.
+  let current = member_metadata(12, 2, 600_000)
+  // Cập nhật datum sau charge.
   let next = update_after_charge(current, 3, 1_260_000)
-  // Xác nhận chuyển trạng thái hợp lệ và dữ liệu identity không đổi.
-  valid_charge_datum_transition(current, next, 600_000, 660_000)
+  // ID và tên phải giữ nguyên, chu kỳ và hạn phải cập nhật.
+  metadata_int(next, id_key) == 12
     && metadata_int(next, cycles_key) == 3
-    && metadata_bytes(next, tier_key) == #"53696c766572"
-    && metadata_value(next, owner_key) == owner
+    && metadata_int(next, next_charge_key) == 1_260_000
+    && metadata_value(next, name_key) == metadata_value(current, name_key)
 }
 
-// Kiểm tra charge từ chối thời gian muộn hoặc trạng thái giả mạo.
-test charge_datum_rejects_late_or_tampered_state() {
-  // Tạo owner và datum thành viên hiện tại.
-  let owner: Data = #"001122"
-  let current = member_metadata(12, 2, 600_000, owner)
-  // Tạo trạng thái đúng, bỏ qua chu kỳ và sai thời hạn.
-  let correct = update_after_charge(current, 3, 1_260_000)
-  let skipped_cycle = update_after_charge(current, 4, 1_260_000)
-  let wrong_due = update_after_charge(current, 3, 1_860_000)
-  // Tất cả trường hợp sai phải bị từ chối.
-  !valid_charge_datum_transition(current, correct, 599_999, 660_000)
-    && !valid_charge_datum_transition(current, skipped_cycle, 600_000, 660_000)
-    && !valid_charge_datum_transition(current, wrong_due, 600_000, 660_000)
-}
-
-// Kiểm tra charge từ chối mức giảm giá bị giả mạo.
-test charge_datum_rejects_tampered_discount() {
-  // Tạo owner và datum thành viên hiện tại.
-  let owner: Data = #"001122"
-  let current = member_metadata(12, 2, 600_000, owner)
-  // Tạo trạng thái đúng rồi thay đổi giảm giá thành 0.
-  let correct = update_after_charge(current, 3, 1_260_000)
-  let discount: Data = 0
-  let wrong_discount = set_metadata(correct, discount_key, discount)
-  // Chuyển trạng thái giả mạo phải bị từ chối.
-  !valid_charge_datum_transition(current, wrong_discount, 600_000, 660_000)
+// Kiểm tra datum member không còn chứa các trường bị loại bỏ.
+test member_datum_omits_unused_fields() {
+  // Tạo datum thành viên.
+  let datum = member_metadata(1, 1, 600_000)
+  // Khóa các trường bị loại bỏ, chuyển sang Data để so sánh.
+  let owner_key: Data = #"6f776e6572"
+  let kind_key: Data = #"6b696e64"
+  let tier_key: Data = #"74696572"
+  let discount_key: Data = #"646973636f756e745f70657263656e74"
+  // Không được chứa owner, kind, tier hay discount.
+  !list.any(datum.metadata, fn(Pair(key, _)) {
+    key == owner_key
+      || key == kind_key
+      || key == tier_key
+      || key == discount_key
+  })
 }

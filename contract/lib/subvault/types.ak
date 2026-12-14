@@ -1,7 +1,5 @@
 // Import hàm băm khóa xác minh dùng để định danh tính chủ sở hữu.
 use aiken/crypto.{VerificationKeyHash}
-// Import tham chiếu UTxO dùng làm seed duy nhất của registry.
-use cardano/transaction.{OutputReference}
 
 // Định nghĩa datum CIP68 gồm metadata và phiên bản schema.
 pub type CIP68 {
@@ -13,10 +11,9 @@ pub type CIP68 {
   }
 }
 
-// Định nghĩa các hành động có thể thực hiện trên vault thành viên hoặc registry.
+// Định nghĩa các hành động có thể thực hiện trên vault thành viên.
+// Subscribe không còn nằm ở đây vì đăng ký chỉ chạy một lần ở nhánh mint.
 pub type VaultRedeemer {
-  // Đăng ký thành viên mới và gắn owner là khóa xác minh.
-  Subscribe { owner: VerificationKeyHash }
   // Nạp thêm ADA vào vault hiện có.
   TopUp
   // Yêu cầu thu phí chu kỳ cho thành viên.
@@ -33,10 +30,15 @@ pub type MintRedeemer {
   BurnPair
 }
 
-// Định nghĩa redeemer dùng để mint registry.
+// Redeemer dùng khi mint registry. Seed UTxO đã là tham số validator
+// nên redeemer không cần truyền lại seed.
 pub type RegistryMintRedeemer {
-  // Mint registry dựa trên UTxO seed duy nhất.
-  MintRegistry { seed: OutputReference }
+  MintRegistry
+}
+
+// Redeemer dùng khi spend registry để cập nhật số đếm.
+pub type RegistrySpendRedeemer {
+  UpdateRegistry
 }
 
 // Định nghĩa redeemer dùng cho quy trình thu phí hàng loạt.

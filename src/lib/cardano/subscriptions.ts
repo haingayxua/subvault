@@ -2,7 +2,6 @@ import {
   BrowserWallet,
   deserializeAddress,
   deserializeDatum,
-  serializeAddressObj,
   serializeData,
   SLOT_CONFIG_NETWORK,
   slotToBeginUnixTime,
@@ -35,24 +34,15 @@ export type VaultStatus = "active" | "due" | "insufficient";
 
 export const subscriptionRedeemers = {
   burnPair: { constructor: 1, fields: [] },
-  topUp: { constructor: 1, fields: [] },
-  charge: { constructor: 2, fields: [] },
-  cancel: { constructor: 3, fields: [] },
+  topUp: { constructor: 0, fields: [] },
+  charge: { constructor: 1, fields: [] },
+  cancel: { constructor: 2, fields: [] },
   batchCollect: { constructor: 0, fields: [] },
   certificate: { constructor: 0, fields: [] },
 } as const;
 
-export function registryMintRedeemer(txHash: string, outputIndex: number): object {
-  return {
-    constructor: 0,
-    fields: [
-      {
-        constructor: 0,
-        fields: [{ bytes: txHash }, { int: outputIndex }],
-      },
-    ],
-  };
-}
+export const registryMintRedeemer = { constructor: 0, fields: [] };
+export const registrySpendRedeemer = { constructor: 0, fields: [] };
 
 export function subscribeRedeemer(ownerHash: string): object {
   return {
@@ -63,7 +53,6 @@ export function subscribeRedeemer(ownerHash: string): object {
 
 export type VaultRecord = {
   id: number;
-  ownerHash: string;
   cycles: number;
   tier: Tier;
   balance: bigint;
@@ -180,18 +169,12 @@ function nextDatumAfterCharge(current: DataJson, cycles: number, dueAt: number):
   const retained = [...map.entries()].filter(
     ([key]) =>
       key !== bytesFromString("paid_cycles") &&
-      key !== bytesFromString("next_charge_at") &&
-      key !== bytesFromString("tier") &&
-      key !== bytesFromString("discount_percent"),
+      key !== bytesFromString("next_charge_at"),
   );
-  const tier = tierForCycles(cycles + 1);
-  const discount = tier === "Gold" ? 20 : tier === "Silver" ? 10 : 0;
   return metadataDatum([
     ...retained.map(([key, value]) => [bytesToString(key), value] as [string, DataJson]),
     ["paid_cycles", dataInt(cycles + 1)],
     ["next_charge_at", dataInt(dueAt)],
-    ["tier", dataBytes(bytesFromString(tier))],
-    ["discount_percent", dataInt(discount)],
   ]);
 }
 
@@ -226,9 +209,29 @@ function getValiditySlots(latestBlock: {
     0,
     Math.ceil((Date.now() - chainTimeMs(latestBlock.time)) / config.slotLength),
   );
-  const end = Number(latestBlock.slot) + elapsedSlots + 30;
+  const currentSlot = Number(latestBlock.slot) + elapsedSlots;
   const windowSlots = Math.ceil(MAX_TX_WINDOW_MS / config.slotLength);
-  const start = end - windowSlots;
+  // Dành gần như toàn bộ cửa sổ 120 giây cho tương lai để transaction kịp
+  // vào block; chỉ lùi 5 slot để bù lệch đồng hồ giữa client và chain.
+  const start = Math.max(0, currentSlot - 5);
+  const end = start + windowSlots;
+  return { start, end, endTime: slotToBeginUnixTime(end, config) };
+}
+
+// Dịch cửa sổ validity để lower bound không sớm hơn thời điểm đến hạn.
+// Charge yêu cầu lower >= next_charge_at, nên không thể dùng cửa sổ bắt đầu
+// quá khứ như subscribe.
+function validityNotBefore(
+  validity: { start: number; end: number; endTime: number },
+  notBeforeMs: number,
+): { start: number; end: number; endTime: number } {
+  const config = SLOT_CONFIG_NETWORK.preprod;
+  const startTime = slotToBeginUnixTime(validity.start, config);
+  if (startTime >= notBeforeMs) return validity;
+  const shiftSlots = Math.ceil((notBeforeMs - startTime) / config.slotLength);
+  const windowSlots = Math.ceil(MAX_TX_WINDOW_MS / config.slotLength);
+  const start = validity.start + shiftSlots;
+  const end = start + windowSlots;
   return { start, end, endTime: slotToBeginUnixTime(end, config) };
 }
 
@@ -255,16 +258,20 @@ function datumBalanceAfter(
 export async function fetchVaults(): Promise<{ initialized: boolean; vaults: VaultRecord[] }> {
   const deployment = await getDeployment();
   const provider = getProvider();
-  const [utxos, protocolParameters, latestBlock] = await Promise.all([
-    provider.fetchAddressUTxOs(deployment.scriptAddress),
-    provider.fetchProtocolParameters(),
-    provider.fetchLatestBlock(),
-  ]);
+  const [vaultUtxos, registryUtxos, protocolParameters, latestBlock] =
+    await Promise.all([
+      provider.fetchAddressUTxOs(deployment.scriptAddress),
+      provider.fetchAddressUTxOs(deployment.registryAddress),
+      provider.fetchProtocolParameters(),
+      provider.fetchLatestBlock(),
+    ]);
   const coinsPerUtxoSize = protocolParameters.coinsPerUtxoSize;
-  const initialized = utxos.some((utxo) => unitBalance(utxo, deployment.registryUnit) === BigInt(1));
+  const initialized = registryUtxos.some(
+    (utxo) => unitBalance(utxo, deployment.registryUnit) === BigInt(1),
+  );
   const vaults: VaultRecord[] = [];
 
-  for (const utxo of utxos) {
+  for (const utxo of vaultUtxos) {
     const referenceAsset = utxo.output.amount.find((asset) =>
       memberSuffixFromUnit(asset.unit, CIP68_100_PREFIX, deployment.subscriptionHash),
     );
@@ -275,7 +282,6 @@ export async function fetchVaults(): Promise<{ initialized: boolean; vaults: Vau
     const id = asInteger(getField(fields, "member_id"), "member_id");
     const cycles = asInteger(getField(fields, "paid_cycles"), "paid_cycles");
     const nextChargeAt = asInteger(getField(fields, "next_charge_at"), "next_charge_at");
-    const ownerHash = asBytes(getField(fields, "owner"), "owner");
     const tier = tierForCycles(cycles);
     const { referenceUnit, userUnit } = memberUnits(id, deployment.subscriptionHash);
     const balance = unitBalance(utxo, LOVELACE);
@@ -297,7 +303,6 @@ export async function fetchVaults(): Promise<{ initialized: boolean; vaults: Vau
 
     vaults.push({
       id,
-      ownerHash,
       cycles,
       tier,
       balance,
@@ -387,7 +392,6 @@ export async function fetchVaultFromTransaction(
     getField(fields, "next_charge_at"),
     "next_charge_at",
   );
-  const ownerHash = asBytes(getField(fields, "owner"), "owner");
   const tier = tierForCycles(cycles);
   const { referenceUnit, userUnit } = memberUnits(
     id,
@@ -439,7 +443,6 @@ export async function fetchVaultFromTransaction(
   const due = nextChargeAt <= Date.now();
   return {
     id,
-    ownerHash,
     cycles,
     tier,
     balance,
@@ -514,53 +517,6 @@ function addWalletFunding(
     )
     .selectUtxosFrom(fundable)
     .changeAddress(changeAddress);
-}
-
-type WalletAddressProvider = Pick<
-  BrowserWallet,
-  "getChangeAddress" | "getUsedAddresses" | "getUnusedAddresses"
->;
-
-export async function findDistinctChangeAddress(
-  wallet: WalletAddressProvider,
-  forbiddenAddress: string,
-  walletUtxos: UTxO[] = [],
-): Promise<string> {
-  const [changeAddress, used, unused] = await Promise.all([
-    wallet.getChangeAddress(),
-    wallet.getUsedAddresses(),
-    wallet.getUnusedAddresses(),
-  ]);
-  const candidates = [
-    changeAddress,
-    ...used,
-    ...unused,
-    ...walletUtxos.map((utxo) => utxo.output.address),
-  ];
-  const distinct = [...new Set(candidates)].find(
-    (candidate) => candidate.toLowerCase() !== forbiddenAddress.toLowerCase(),
-  );
-  if (distinct) return distinct;
-
-  const paymentKeyHash = deserializeAddress(forbiddenAddress).pubKeyHash;
-  if (!paymentKeyHash) {
-    throw new Error("The provider address must have a public-key payment credential.");
-  }
-  const addressData = {
-    constructor: 0,
-    fields: [
-      { constructor: 0, fields: [{ bytes: paymentKeyHash }] },
-      { constructor: 1, fields: [] },
-    ],
-  } as unknown as Parameters<typeof serializeAddressObj>[0];
-  // MeshJS 2.x runtime accepts this shape although its exported type adds an extra credential layer.
-  const alternateAddress = serializeAddressObj(addressData, 0);
-  if (alternateAddress.toLowerCase() === forbiddenAddress.toLowerCase()) {
-    throw new Error(
-      "The provider wallet must expose a second address for transaction change. The provider address cannot also receive change because the on-chain collector checks the exact fee amount.",
-    );
-  }
-  return alternateAddress;
 }
 
 function addVaultInput(builder: MeshTxBuilder, deployment: Deployment, vault: VaultRecord, redeemer: object): void {
@@ -662,7 +618,7 @@ export function transactionSubmissionSlot(error: unknown): number | undefined {
 function validityAroundSlot(slot: number): ValiditySlots {
   const config = SLOT_CONFIG_NETWORK.preprod;
   const windowSlots = Math.ceil(MAX_TX_WINDOW_MS / config.slotLength);
-  const start = slot - Math.floor(windowSlots / 2);
+  const start = Math.max(0, slot - 5);
   const end = start + windowSlots;
   return { start, end, endTime: slotToBeginUnixTime(end, config) };
 }
@@ -716,27 +672,27 @@ export async function initializeProtocol(wallet: BrowserWallet): Promise<string>
   return signAndSubmitWithValidity(async (validity) => {
     const { builder, address, paymentKeyHash, collateral, walletUtxos } =
       await buildBase(wallet);
-    const collateralRef = `${collateral.input.txHash}#${collateral.input.outputIndex}`;
+    const seedRef = `${deployment.registrySeed.txHash}#${deployment.registrySeed.outputIndex}`;
     const seedUtxo = walletUtxos.find(
-      (utxo) =>
-        `${utxo.input.txHash}#${utxo.input.outputIndex}` !== collateralRef &&
-        utxo.output.amount.length === 1 &&
-        utxo.output.amount[0].unit === LOVELACE &&
-        BigInt(utxo.output.amount[0].quantity) >= BigInt(5_000_000),
+      (utxo) => `${utxo.input.txHash}#${utxo.input.outputIndex}` === seedRef,
     );
     if (!seedUtxo) {
-      throw new Error("The provider wallet needs a spendable pure-ADA UTxO of at least 5 ADA, separate from collateral, to initialize the registry.");
+      throw new Error(
+        `The configured REGISTRY_SEED_UTXO ${seedRef} is not available in the provider wallet. Configure an unspent pure-ADA UTxO controlled by the provider.`,
+      );
+    }
+    if (
+      seedUtxo.output.amount.length !== 1 ||
+      seedUtxo.output.amount[0].unit !== LOVELACE
+    ) {
+      throw new Error("REGISTRY_SEED_UTXO must be a pure-ADA UTxO.");
     }
 
-    const registryDatum = metadataDatum([
-      ["kind", dataBytes(bytesFromString("registry"))],
-      ["next_id", dataInt(1)],
-      ["seed_tx_hash", dataBytes(seedUtxo.input.txHash)],
-      ["seed_output_index", dataInt(seedUtxo.input.outputIndex)],
-    ]);
+    // Registry datum chỉ lưu số đếm, bắt đầu từ 1.
+    const registryDatum = { int: 1 };
     const registryMinimum = getUtxoMinLovelace(
       {
-        address: deployment.scriptAddress,
+        address: deployment.registryAddress,
         amount: [
           lovelaceAsset(MINIMUM_VAULT_LOVELACE),
           { unit: deployment.registryUnit, quantity: "1" },
@@ -752,11 +708,8 @@ export async function initializeProtocol(wallet: BrowserWallet): Promise<string>
       .mintPlutusScriptV3()
       .mint("1", deployment.registryPolicyId, "5355425641554c542d494e444558")
       .mintingScript(deployment.registryPolicy.code)
-      .mintRedeemerValue(
-        registryMintRedeemer(seedUtxo.input.txHash, seedUtxo.input.outputIndex),
-        "JSON",
-      )
-      .txOut(deployment.scriptAddress, [
+      .mintRedeemerValue(registryMintRedeemer, "JSON")
+      .txOut(deployment.registryAddress, [
         lovelaceAsset(registryLovelace),
         { unit: deployment.registryUnit, quantity: "1" },
       ])
@@ -791,44 +744,27 @@ export async function subscribe(wallet: BrowserWallet, budgetAda: string): Promi
   return signAndSubmitWithValidity(async (validity) => {
     const { builder, address, paymentKeyHash, collateral, walletUtxos } =
       await buildBase(wallet);
-    const registry = (await getProvider().fetchAddressUTxOs(deployment.scriptAddress)).find(
+    const registry = (await getProvider().fetchAddressUTxOs(deployment.registryAddress)).find(
       (utxo) => unitBalance(utxo, deployment.registryUnit) === BigInt(1),
     );
     if (!registry) throw new Error("The registry UTxO could not be found on Preprod.");
     const registryData = utxoDatum(registry);
-    const registryFields = metadata(registryData);
-    const nextId = asInteger(getField(registryFields, "next_id"), "next_id");
-    const seedTransactionId = asBytes(
-      getField(registryFields, "seed_tx_hash"),
-      "seed_tx_hash",
-    );
-    const seedOutputIndex = asInteger(
-      getField(registryFields, "seed_output_index"),
-      "seed_output_index",
-    );
+    const nextId = asInteger(registryData, "registry_count");
     const { referenceUnit, userUnit } = memberUnits(nextId, deployment.subscriptionHash);
     const referenceName = referenceUnit.slice(deployment.subscriptionHash.length);
     const userName = userUnit.slice(deployment.subscriptionHash.length);
     const initialDatum = metadataDatum([
-      ["kind", dataBytes(bytesFromString("member"))],
       ["member_id", dataInt(nextId)],
       ["paid_cycles", dataInt(1)],
       ["next_charge_at", dataInt(validity.endTime + CYCLE_MS)],
-      ["tier", dataBytes(bytesFromString("Bronze"))],
-      ["discount_percent", dataInt(0)],
-      ["owner", dataBytes(paymentKeyHash)],
       ["name", dataBytes(bytesFromString(`Member #${nextId}`))],
       ["image", dataBytes(bytesFromString("ipfs://subvault-member"))],
     ]);
-    const updatedRegistryDatum = metadataDatum([
-      ["kind", dataBytes(bytesFromString("registry"))],
-      ["next_id", dataInt(nextId + 1)],
-      ["seed_tx_hash", dataBytes(seedTransactionId)],
-      ["seed_output_index", dataInt(seedOutputIndex)],
-    ]);
+    // Registry datum chỉ lưu số đếm kế tiếp dạng Int.
+    const updatedRegistryDatum = { int: nextId + 1 };
     const registryMin = getUtxoMinLovelace(
       {
-        address: deployment.scriptAddress,
+        address: deployment.registryAddress,
         amount: [
           lovelaceAsset(unitBalance(registry, LOVELACE)),
           { unit: deployment.registryUnit, quantity: "1" },
@@ -849,8 +785,8 @@ export async function subscribe(wallet: BrowserWallet, budgetAda: string): Promi
       .spendingPlutusScriptV3()
       .txIn(registry.input.txHash, registry.input.outputIndex, registry.output.amount, registry.output.address)
       .txInInlineDatumPresent()
-      .txInRedeemerValue(subscribeRedeemer(paymentKeyHash), "JSON")
-      .txInScript(deployment.subscription.code)
+      .txInRedeemerValue(registrySpendRedeemer, "JSON")
+      .txInScript(deployment.registryPolicy.code)
       .mintPlutusScriptV3()
       .mint("1", deployment.subscriptionHash, referenceName)
       .mintingScript(deployment.subscription.code)
@@ -862,7 +798,7 @@ export async function subscribe(wallet: BrowserWallet, budgetAda: string): Promi
 
     addInlineOutput(
       builder,
-      deployment.scriptAddress,
+      deployment.registryAddress,
       [
         lovelaceAsset(registryMin > unitBalance(registry, LOVELACE) ? registryMin : unitBalance(registry, LOVELACE)),
         { unit: deployment.registryUnit, quantity: "1" },
@@ -997,13 +933,11 @@ export async function chargeVaults(wallet: BrowserWallet, vaults: VaultRecord[])
 
   const totalFee = vaults.reduce((sum, vault) => sum + feeForNextCycle(vault.cycles), BigInt(0));
 
-  return signAndSubmitWithValidity(async (validity) => {
+  const notBefore = Math.max(...vaults.map((vault) => vault.nextChargeAt));
+
+  return signAndSubmitWithValidity(async (rawValidity) => {
+    const validity = validityNotBefore(rawValidity, notBefore);
     const { builder, address, collateral, walletUtxos } = await buildBase(wallet);
-    const changeAddress = await findDistinctChangeAddress(
-      wallet,
-      deployment.providerAddress,
-      walletUtxos,
-    );
     for (const vault of vaults) {
       const datum = utxoDatum(vault.utxo);
       const nextDue = validity.endTime + CYCLE_MS;
@@ -1027,7 +961,7 @@ export async function chargeVaults(wallet: BrowserWallet, vaults: VaultRecord[])
       .requiredSignerHash(getProviderPaymentKeyHash())
       .invalidBefore(validity.start)
       .invalidHereafter(validity.end);
-    addWalletFunding(builder, walletUtxos, collateral, address, [], changeAddress);
+    addWalletFunding(builder, walletUtxos, collateral, address);
     return builder;
   }, wallet, slots);
 }

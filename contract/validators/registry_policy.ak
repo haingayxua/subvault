@@ -4,68 +4,144 @@ use aiken/collection/dict
 use aiken/collection/list
 // Import khóa xác minh của provider.
 use aiken/crypto.{VerificationKeyHash}
+// Import hàm tạo địa chỉ script.
+use cardano/address
 // Import các hàm đọc asset và flatten value.
-use cardano/assets.{PolicyId, flatten, lovelace_of, quantity_of, tokens}
-// Import datum inline và transaction.
-use cardano/transaction.{InlineDatum, Transaction}
-// Import quy tắc tạo datum registry.
+use cardano/assets.{
+  PolicyId, Value, flatten, lovelace_of, policies, quantity_of, tokens,
+}
+// Import datum inline, input và transaction.
+use cardano/transaction.{
+  InlineDatum, OutputReference, Transaction, find_input,
+}
+// Import hàm tạo tên CIP68.
+use subvault/cip68
+// Import quy tắc dùng chung.
 use subvault/rules
-// Import datum và redeemer registry.
-use subvault/types.{CIP68, RegistryMintRedeemer, MintRegistry}
+// Import redeemer registry.
+use subvault/types.{MintRegistry, RegistryMintRedeemer, RegistrySpendRedeemer, UpdateRegistry}
 
-// Định nghĩa validator registry nhận tên asset từ lúc biên dịch.
-// Tên này không còn nằm trong hằng số cứng của contract.
+// Validator registry được tham số hóa bằng seed UTxO nên policy ID là duy nhất
+// (One-Shot NFT thực thụ). Validator đóng vai trò oracle lưu số đếm thành viên.
 validator registry_policy(
+  // Provider phải ký giao dịch khởi tạo.
   provider: VerificationKeyHash,
+  // Tên asset của registry token.
   registry_token_name: ByteArray,
+  // Seed UTxO bắt buộc bị tiêu khi mint registry.
+  seed: OutputReference,
 ) {
-  // Nhánh mint chỉ được gọi khi có hành động mint/burn registry.
+  // Nhánh mint chỉ tạo registry token đúng một lần từ seed.
   mint(
     redeemer: RegistryMintRedeemer,
     policy_id: PolicyId,
     transaction: Transaction,
   ) {
-    // Lấy UTxO seed mà redeemer yêu cầu phải được tiêu.
-    let MintRegistry { seed } = redeemer
+    // Redeemer MintRegistry không mang dữ liệu.
+    let MintRegistry = redeemer
     // Đọc danh sách token được mint/burn trong policy hiện tại.
     let own_tokens = tokens(transaction.mint, policy_id) |> dict.to_pairs
-    // Registry chỉ được phép mint đúng một token duy nhất.
+    // Registry chỉ được phép mint đúng một token duy nhất với số lượng 1.
     expect [Pair(name, quantity)] = own_tokens
-    // Tìm output có chứa đúng registry asset name được truyền vào validator.
+    // Địa chỉ của chính validator registry.
+    let registry_address = address.from_script(policy_id)
+    // Tìm đúng một output registry gửi về chính địa chỉ script này.
     let registry_outputs = list.filter(transaction.outputs, fn(output) {
-      quantity_of(output.value, policy_id, registry_token_name) == 1
+      output.address == registry_address
+        && quantity_of(output.value, policy_id, registry_token_name) == 1
     })
-    // Registry transaction bắt buộc tạo đúng một output registry.
+    // Bắt buộc có đúng một output registry.
     expect [registry_output] = registry_outputs
-    // Đọc datum inline của output registry.
+    // Datum registry chỉ lưu số đếm dưới dạng Int.
     expect InlineDatum(datum_data) = registry_output.datum
-    // Ép kiểu datum về cấu trúc CIP68 của Subvault.
-    expect datum: CIP68 = datum_data
+    expect count: Int = datum_data
     and {
-      // Tên token minted phải khớp tham số truyền vào.
+      // Tên token minted phải khớp tham số.
       name == registry_token_name,
-      // Số lượng mint phải là 1.
+      // Số lượng mint phải đúng 1.
       quantity == 1,
-      // Provider phải ký transaction để tạo registry.
+      // Provider phải ký transaction khởi tạo.
       list.has(transaction.extra_signatories, provider),
-      // Phải tiêu UTxO trùng với seed trong redeemer.
-      list.any(
-        transaction.inputs,
-        fn(input) { input.output_reference == seed },
-      ),
-      // Chỉ được tạo một registry output.
-      list.length(registry_outputs) == 1,
-      // Datum phải chứa ID registry 1 và seed reference chính xác.
-      datum == rules.registry_metadata(1, seed),
-      // Output chỉ được chứa ADA và đúng một registry asset.
+      // Seed UTxO bắt buộc bị tiêu để bảo đảm one-shot.
+      list.any(transaction.inputs, fn(input) { input.output_reference == seed }),
+      // Số đếm khởi tạo là 1.
+      count == 1,
+      // Output chỉ chứa ADA và đúng một registry asset.
       list.length(flatten(registry_output.value)) == 2,
       // Registry output phải giữ tối thiểu số ADA được yêu cầu.
       lovelace_of(registry_output.value) >= rules.minimum_vault_lovelace,
     }
   }
 
-  // Từ chối mọi entrypoint khác ngoài mint registry.
+  // Nhánh spend cập nhật số đếm registry như một oracle tách biệt.
+  spend(
+    datum_opt: Option<Int>,
+    redeemer: RegistrySpendRedeemer,
+    output_reference: OutputReference,
+    transaction: Transaction,
+  ) {
+    // Redeemer UpdateRegistry không mang dữ liệu.
+    let UpdateRegistry = redeemer
+    // UTxO registry bắt buộc có datum số đếm.
+    expect Some(count) = datum_opt
+    // Tìm chính input đang bị tiêu.
+    expect Some(own_input) = find_input(transaction.inputs, output_reference)
+    // Địa chỉ registry chính là địa chỉ của input.
+    let registry_address = own_input.output.address
+    // Danh sách policy của registry phải được giữ nguyên.
+    let own_policies = policies(own_input.output.value)
+    // Tìm output tiếp tục giữ nguyên asset và địa chỉ registry.
+    let continuing_outputs = list.filter(transaction.outputs, fn(output) {
+      output.address == registry_address
+        && policies(output.value) == own_policies
+        && list.all(own_policies, fn(policy) {
+          tokens(output.value, policy)
+            == tokens(own_input.output.value, policy)
+        })
+    })
+    // Bắt buộc có đúng một output tiếp tục.
+    expect [continuing_output] = continuing_outputs
+    // Đọc số đếm mới từ output.
+    expect InlineDatum(next_data) = continuing_output.datum
+    expect next_count: Int = next_data
+    and {
+      // Số đếm chỉ được tăng đúng một đơn vị.
+      next_count == count + 1,
+      // Output chỉ chứa ADA và đúng một registry asset.
+      list.length(flatten(continuing_output.value)) == 2,
+      // ADA của registry không được giảm.
+      lovelace_of(continuing_output.value)
+        >= lovelace_of(own_input.output.value),
+      // Việc tăng số đếm chỉ hợp lệ khi transaction mint cặp thành viên mới
+      // tương ứng với số đếm hiện tại, tránh việc tự ý tăng số đếm.
+      member_pair_minted(transaction.mint, count),
+    }
+  }
+
+  // Từ chối mọi entrypoint khác ngoài mint/spend registry.
   else(_) {
     fail
+  }
+}
+
+// Kiểm tra transaction mint đúng cặp CIP68 reference/user cho member ID.
+fn member_pair_minted(mint: Value, member_id: Int) -> Bool {
+  // Tạo tên reference và user mong đợi từ member ID.
+  let reference = cip68.reference_name(cip68.member_name(member_id))
+  let user = cip68.user_name(cip68.member_name(member_id))
+  // Tìm các mint reference token đúng tên và số lượng.
+  let reference_mints = list.filter(flatten(mint), fn(asset) {
+    asset.2nd == reference && asset.3rd == 1
+  })
+  when reference_mints is {
+    // Nếu có đúng một reference mint, kiểm tra user token cùng policy.
+    [reference_mint] ->
+      list.any(flatten(mint), fn(asset) {
+        asset.1st == reference_mint.1st
+          && asset.2nd == user
+          && asset.3rd == 1
+      })
+    // Nhiều hoặc không có reference mint đều không hợp lệ.
+    _ -> False
   }
 }

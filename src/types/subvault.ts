@@ -10,7 +10,6 @@ export type VaultReference = {
 
 export type VaultRecord = {
   id: number;
-  ownerHash: string;
   cycles: number;
   tier: Tier;
   balance: bigint;
