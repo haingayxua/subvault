@@ -40,9 +40,3 @@ pub type RegistryMintRedeemer {
 pub type RegistrySpendRedeemer {
   UpdateRegistry
 }
-
-// Định nghĩa redeemer dùng cho quy trình thu phí hàng loạt.
-pub type BatchRedeemer {
-  // Thu phí cho toàn bộ vault thành viên trong transaction.
-  BatchCollect
-}

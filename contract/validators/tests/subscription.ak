@@ -22,8 +22,8 @@ use subvault/cip68
 use subvault/rules
 // Import các redeemer và datum.
 use subvault/types.{
-  BatchCollect, BatchRedeemer, BurnPair, CIP68, Cancel, Charge, MintPair,
-  MintRedeemer, TopUp, VaultRedeemer,
+  BurnPair, CIP68, Cancel, Charge, MintPair, MintRedeemer, TopUp,
+  VaultRedeemer,
 }
 
 // Phí gốc dùng trong test.
@@ -88,13 +88,15 @@ fn run_spend(
   output_reference: OutputReference,
   transaction: Transaction,
 ) -> Bool {
+  // Datum gửi vào validator dạng Data thô như transaction thật.
+  let datum_data: Data = datum
   vault_script.subscription.spend(
     provider_address(),
     registry_policy_id(),
     registry_token_name,
     cycle_ms,
     base_fee,
-    Some(datum),
+    Some(datum_data),
     redeemer,
     output_reference,
     transaction,
@@ -106,7 +108,8 @@ fn run_withdraw(
   script_hash: PolicyId,
   transaction: Transaction,
 ) -> Bool {
-  let redeemer: BatchRedeemer = BatchCollect
+  // Withdraw không còn dùng custom redeemer; Data rỗng đại diện cho nó.
+  let redeemer: Data = []
   vault_script.subscription.withdraw(
     provider_address(),
     registry_policy_id(),
@@ -485,14 +488,13 @@ test vault_redeemers_cover_all_spend_actions() {
   }
 }
 
-// Kiểm tra BatchRedeemer có duy nhất constructor BatchCollect.
-test batch_redeemer_collects_with_one_constructor() {
-  // Tạo redeemer batch.
-  let redeemer: BatchRedeemer = BatchCollect
-  // Khớp mẫu constructor để xác nhận kiểu.
-  let BatchCollect = redeemer
-  // Test thành công khi mọi bước đều khớp.
-  True
+// Kiểm tra withdraw nhận redeemer dạng Data thô.
+test batch_redeemer_is_plain_data() {
+  // Tạo redeemer batch dạng Data rỗng.
+  let redeemer: Data = []
+  // Data rỗng vẫn so sánh được bình thường.
+  let empty: Data = []
+  redeemer == empty
 }
 
 // Kiểm tra burn chấp nhận cặp CIP68 khớp nhau.

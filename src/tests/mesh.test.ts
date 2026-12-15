@@ -186,10 +186,14 @@ async function createOwnedVault(
   await waitForRegistryUpdate(previousRegistryRef);
 
   while (true) {
-    const vault = (await builder.getWalletVaults()).find(
-      (item) => !beforeIds.has(item.id),
-    );
-    if (vault) return vault;
+    try {
+      const vault = (await builder.getWalletVaults()).find(
+        (item) => !beforeIds.has(item.id),
+      );
+      if (vault) return vault;
+    } catch (error) {
+      console.warn("Wallet-vault polling failed; retrying.", error);
+    }
     await new Promise<void>((resolve) =>
       setTimeout(resolve, DUE_POLL_INTERVAL_MS),
     );
@@ -214,7 +218,12 @@ async function fetchRegistryRef(): Promise<string> {
 async function waitForRegistryUpdate(previousRef: string): Promise<void> {
   const deadline = Date.now() + UTXO_SYNC_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if ((await fetchRegistryRef()) !== previousRef) return;
+    try {
+      if ((await fetchRegistryRef()) !== previousRef) return;
+    } catch (error) {
+      // Provider (Demeter) có thể reset pooled connection; thử lại ở vòng sau.
+      console.warn("Registry polling failed; retrying.", error);
+    }
     await new Promise<void>((resolve) =>
       setTimeout(resolve, DUE_POLL_INTERVAL_MS),
     );
@@ -226,7 +235,16 @@ async function waitForDueVaultBatch(
   builder: SubvaultTxBuilder,
 ): Promise<VaultRecord[]> {
   while (true) {
-    const vaults = (await builder.getVaults()).vaults;
+    let vaults: VaultRecord[];
+    try {
+      vaults = (await builder.getVaults()).vaults;
+    } catch (error) {
+      console.warn("Due-vault polling failed; retrying.", error);
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, DUE_POLL_INTERVAL_MS),
+      );
+      continue;
+    }
     const dueVaults = vaults.filter((vault) => vault.status === "due");
     if (dueVaults.length >= BATCH_SIZE) {
       return dueVaults.slice(0, BATCH_SIZE);

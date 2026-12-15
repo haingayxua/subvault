@@ -4,6 +4,7 @@ import { SubvaultAdapter } from "../adapters/subvault.adapter";
 import {
   cancelSubscription,
   chargeVaults,
+  deployReferenceScripts,
   initializeProtocol,
   subscribe,
   topUp,
@@ -16,6 +17,12 @@ export class SubvaultTxBuilder extends SubvaultAdapter {
 
   initializeRegistry = (): Promise<string> =>
     initializeProtocol(this.wallet);
+
+  deployReferenceScripts = (): Promise<{
+    txHash: string;
+    registryRef: string;
+    subscriptionRef: string;
+  }> => deployReferenceScripts(this.wallet);
 
   subscribe = (budgetAda: string): Promise<string> =>
     subscribe(this.wallet, budgetAda);

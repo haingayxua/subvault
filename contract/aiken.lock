@@ -46,4 +46,4 @@ requirements = []
 source = "github"
 
 [etags]
-"aiken-lang/fuzz@v3" = [{ secs_since_epoch = 1797258219, nanos_since_epoch = 106753000 }, "e50b4b551afc5ca73975315ef1e73e587f73fe0570396ecc58e293d512e62f30"]
+"aiken-lang/fuzz@v3" = [{ secs_since_epoch = 1797310455, nanos_since_epoch = 638540000 }, "e50b4b551afc5ca73975315ef1e73e587f73fe0570396ecc58e293d512e62f30"]

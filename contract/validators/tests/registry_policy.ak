@@ -25,6 +25,8 @@ use subvault/types.{
 
 // Tên registry token dùng trong test.
 const registry_token_name = #"5355425641554c542d494e444558"
+// Phí chống griefing dùng trong test (trùng cấu hình off-chain).
+const base_fee = 10_000_000
 
 // Tạo transaction registry mô phỏng với seed, số đếm và chữ ký tùy chọn.
 fn registry_transaction(
@@ -73,6 +75,7 @@ fn run_registry(
     provider,
     registry_token_name,
     seed,
+    base_fee,
     redeemer,
     policy_id,
     transaction,
@@ -155,10 +158,12 @@ fn registry_reference() -> OutputReference {
 fn registry_spend_transaction(
   policy_id: PolicyId,
   membership_policy: PolicyId,
+  provider: VerificationKeyHash,
   count: Int,
   next_count: Int,
   mint_pair_for: Option<Int>,
   keep_registry_token: Bool,
+  provider_paid: Int,
 ) -> Transaction {
   // Địa chỉ registry script.
   let registry_address = address.from_script(policy_id)
@@ -210,10 +215,15 @@ fn registry_spend_transaction(
             )
       None -> base
     }
-  // Thêm output registry với số đếm kế tiếp.
+  // Thêm output registry với số đếm kế tiếp và khoản trả cho provider.
   with_mints
     |> tx_out(True, registry_address, output_value)
     |> tx_out_inline_datum(True, next_count)
+    |> tx_out(
+        True,
+        address.from_verification_key(provider),
+        from_lovelace(provider_paid),
+      )
     |> complete()
 }
 
@@ -231,6 +241,7 @@ fn run_registry_spend(
     mock_pub_key_hash(1),
     registry_token_name,
     mock_utxo_ref(2, 0),
+    base_fee,
     Some(count),
     redeemer,
     registry_reference(),
@@ -251,10 +262,12 @@ test registry_spend_accepts_increment_with_member_pair() {
     registry_spend_transaction(
       policy_id,
       membership_policy,
+      mock_pub_key_hash(1),
       1,
       2,
       Some(1),
       True,
+      base_fee,
     ),
   )
 }
@@ -272,10 +285,12 @@ test registry_spend_rejects_missing_member_pair() {
     registry_spend_transaction(
       policy_id,
       membership_policy,
+      mock_pub_key_hash(1),
       1,
       2,
       None,
       True,
+      base_fee,
     ),
   )
 }
@@ -293,10 +308,12 @@ test registry_spend_rejects_skipped_count() {
     registry_spend_transaction(
       policy_id,
       membership_policy,
+      mock_pub_key_hash(1),
       1,
       3,
       Some(1),
       True,
+      base_fee,
     ),
   )
 }
@@ -314,10 +331,12 @@ test registry_spend_rejects_pair_for_wrong_member() {
     registry_spend_transaction(
       policy_id,
       membership_policy,
+      mock_pub_key_hash(1),
       1,
       2,
       Some(2),
       True,
+      base_fee,
     ),
   )
 }
@@ -336,10 +355,12 @@ test registry_spend_rejects_registry_token_loss() fail {
       registry_spend_transaction(
         policy_id,
         membership_policy,
+        mock_pub_key_hash(1),
         1,
         2,
         Some(1),
         False,
+        base_fee,
       ),
     )
   if result {
@@ -347,4 +368,50 @@ test registry_spend_rejects_registry_token_loss() fail {
   } else {
     True
   }
+}
+
+// Kiểm tra spend từ chối tăng số đếm miễn phí (chặn griefing bằng token rác).
+test registry_spend_rejects_free_griefing_without_provider_payment() {
+  // Policy registry và membership riêng biệt.
+  let policy_id = mock_policy_id(0)
+  let membership_policy = mock_policy_id(1)
+  // Cặp token đúng nhưng provider nhận 0 ADA thì bị từ chối.
+  !run_registry_spend(
+    policy_id,
+    membership_policy,
+    1,
+    registry_spend_transaction(
+      policy_id,
+      membership_policy,
+      mock_pub_key_hash(1),
+      1,
+      2,
+      Some(1),
+      True,
+      0,
+    ),
+  )
+}
+
+// Kiểm tra spend từ chối khi provider trả thiếu base_fee một lovelace.
+test registry_spend_rejects_underpaid_provider_fee() {
+  // Policy registry và membership riêng biệt.
+  let policy_id = mock_policy_id(0)
+  let membership_policy = mock_policy_id(1)
+  // Thiếu 1 lovelace so với base_fee thì bị từ chối.
+  !run_registry_spend(
+    policy_id,
+    membership_policy,
+    1,
+    registry_spend_transaction(
+      policy_id,
+      membership_policy,
+      mock_pub_key_hash(1),
+      1,
+      2,
+      Some(1),
+      True,
+      base_fee - 1,
+    ),
+  )
 }

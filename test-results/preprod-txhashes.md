@@ -5,13 +5,13 @@ từ giao dịch không thuộc dự án.
 
 | Giao dịch | TxHash | Fee (lovelace) | ExUnits (mem/cpu) | Ghi chú |
 | --- | --- | ---: | ---: | --- |
-| initializeRegistry | ceb7d68c246cfbd4663b1f637b9ae30d7d96c079c93ff1143f6103754a42dd0e | 566375 | 175848/55020717 | Seed one-shot |
-| subscribe | 8baf307cf7b1cc38f8f54cf5e4061b6044070fcfb4049ca90b7e0c291e16367c | 646162 | 919865/314182165 | Đúng 10 ADA kỳ 1 |
-| topUp | b67943bc917d7514bbba65a9fea73d374bf7e118c09b145d13cb12083b74ee32 | 472233 | 320814/104024889 | Không đổi datum |
-| cancel | 61ce6a3cc7c3b12c09f377d93cb456ad9e24109ccde03c98e738ed46441d0a8b | 478343 | 412877/121204578 | Burn cặp 100/222 |
-| chargeOnTime | bc9f7c4b2bbde75510231015acf44309fc7ddde9977da5100b66f08f19adfaba | 585708 | 1110694/418406344 | Có ít nhất một lần chạm tier giảm giá |
-| collectSingle | 044b46a2b327c354e2dc9420ba96046fa21d2a6ac389ba4c5727a7b8ee14e6b0 | 581819 | 1071224/395452521 | Subscribe rồi collect đúng 1 vault |
-| chargeLate | _chờ xác nhận_ | _chờ xác nhận_ | _chờ xác nhận_ | Chỉ thu 1 kỳ |
-| batchCollect | 0d4ef25f09aec17df3618712c109a064b2c0525a8e8ae7a7c0d44f3cccd012d7 | 784897 | 3118218/1173574412 | Chính xác 3 vault |
+| initializeRegistry | c148bc711860c7d11471d0391a6639a1e3544010c162ec2b5692a515b5377184 | 333910 | 157615/52701122 | Seed one-shot |
+| subscribe | 46dda0458885b21bca8bd2e964fed8a7767327347abf01b91902afb7544cde2b | 413567 | 878730/311295571 | Đúng 10 ADA kỳ 1 |
+| topUp | 739761893f7fc30f3118a4c1043494f9b67fc79ffd5ffccc82ca40529f16763e | 304589 | 295274/102162069 | Không đổi datum |
+| cancel | ffd851f68e1dec1f32b087d59d63ca5c9bde5495578d646ee0ab112ab7e7943f | 310413 | 383505/118439141 | Burn cặp 100/222 |
+| chargeOnTime | cf97ca7a6d5a9d12bb26464777a8c5804bd2df8ec72f5e1b92af925a4b86ab0c | 324728 | 456320/177542418 | Có ít nhất một lần chạm tier giảm giá |
+| collectSingle | 98042f01ecedb67fe58272563d51cf339b2612e25987307122d2a89f406db4f0 | 322770 | 436801/166004585 | Subscribe rồi collect đúng 1 vault |
+| chargeLate | 9a70e686baad49cb20083eede002c115b44f61f5525630168c5402dbe8353aa3 | 322770 | 436801/166004585 | Chỉ thu 1 kỳ |
+| batchCollect | 9275095ddd1e891947d1dc778451c2eb1c640d166b26f66360e821bfcff50c4f | 401052 | 1096517/424764577 | Chính xác 3 vault |
 
-Cập nhật lần cuối: 2026-12-14T15:08:21.204Z
+Cập nhật lần cuối: 2026-12-15T06:34:24.509Z

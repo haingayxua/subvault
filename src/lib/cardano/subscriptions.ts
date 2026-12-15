@@ -460,6 +460,25 @@ export async function fetchVaultFromTransaction(
   };
 }
 
+// Chuỗi ref của hai reference UTxO (nếu đã cấu hình CIP-33).
+function referenceRefs(deployment: Deployment): Set<string> {
+  return new Set(
+    [deployment.registryReference, deployment.subscriptionReference]
+      .filter((ref): ref is NonNullable<typeof ref> => Boolean(ref))
+      .map((ref) => `${ref.txHash}#${ref.outputIndex}`),
+  );
+}
+
+// Lọc reference UTxO khỏi danh sách ví: chúng chỉ được đọc tham chiếu,
+// không bao giờ được chọn làm input tiêu tiền.
+function excludeReferenceUtxos(utxos: UTxO[], deployment: Deployment): UTxO[] {
+  const refs = referenceRefs(deployment);
+  if (!refs.size) return utxos;
+  return utxos.filter(
+    (utxo) => !refs.has(`${utxo.input.txHash}#${utxo.input.outputIndex}`),
+  );
+}
+
 async function buildBase(wallet: BrowserWallet): Promise<{
   builder: MeshTxBuilder;
   address: string;
@@ -470,11 +489,13 @@ async function buildBase(wallet: BrowserWallet): Promise<{
   if ((await wallet.getNetworkId()) !== 0) {
     throw new Error("Connect a testnet wallet. Mainnet transactions are not supported.");
   }
-  const [address, collateralUtxos, walletUtxos] = await Promise.all([
+  const deployment = await getDeployment();
+  const [address, collateralUtxos, allWalletUtxos] = await Promise.all([
     wallet.getChangeAddress(),
     wallet.getCollateral(),
     wallet.getUtxos(),
   ]);
+  const walletUtxos = excludeReferenceUtxos(allWalletUtxos, deployment);
   const paymentKeyHash = deserializeAddress(address).pubKeyHash;
   const collateral = collateralUtxos[0];
   if (!paymentKeyHash) throw new Error("The connected wallet has no key-based payment address.");
@@ -529,8 +550,124 @@ function addVaultInput(builder: MeshTxBuilder, deployment: Deployment, vault: Va
       vault.utxo.output.address,
     )
     .txInInlineDatumPresent()
-    .txInRedeemerValue(redeemer, "JSON")
-    .txInScript(deployment.subscription.code);
+    .txInRedeemerValue(redeemer, "JSON");
+  // CIP-33: ưu tiên reference script khi đã cấu hình, fallback inline.
+  if (deployment.subscriptionReference) {
+    const ref = deployment.subscriptionReference;
+    builder.spendingTxInReference(ref.txHash, ref.outputIndex);
+  } else {
+    builder.txInScript(deployment.subscription.code);
+  }
+}
+
+
+// Gắn script witness theo CIP-33 khi đã cấu hình reference UTxO, ngược lại
+// dùng inline script như cũ. Bỏ qua scriptSize/scriptHash để Mesh tự resolve
+// script từ reference input trên chain (tránh lệch do double-CBOR encoding).
+type ScriptKind = "registry" | "subscription";
+
+function scriptCode(deployment: Deployment, kind: ScriptKind): string {
+  return kind === "registry"
+    ? deployment.registryPolicy.code
+    : deployment.subscription.code;
+}
+
+function scriptReference(
+  deployment: Deployment,
+  kind: ScriptKind,
+): Deployment["registryReference"] {
+  return kind === "registry"
+    ? deployment.registryReference
+    : deployment.subscriptionReference;
+}
+
+function attachSpendingScript(
+  builder: MeshTxBuilder,
+  deployment: Deployment,
+  kind: ScriptKind,
+): void {
+  const ref = scriptReference(deployment, kind);
+  if (ref) builder.spendingTxInReference(ref.txHash, ref.outputIndex);
+  else builder.txInScript(scriptCode(deployment, kind));
+}
+
+function attachMintScript(
+  builder: MeshTxBuilder,
+  deployment: Deployment,
+  kind: ScriptKind,
+): void {
+  const ref = scriptReference(deployment, kind);
+  if (ref) builder.mintTxInReference(ref.txHash, ref.outputIndex);
+  else builder.mintingScript(scriptCode(deployment, kind));
+}
+
+function attachWithdrawalScript(
+  builder: MeshTxBuilder,
+  deployment: Deployment,
+): void {
+  const ref = deployment.subscriptionReference;
+  if (ref) builder.withdrawalTxInReference(ref.txHash, ref.outputIndex);
+  else builder.withdrawalScript(deployment.subscription.code);
+}
+
+function attachCertificateScript(
+  builder: MeshTxBuilder,
+  deployment: Deployment,
+): void {
+  const ref = deployment.subscriptionReference;
+  if (ref) {
+    builder.certificateTxInReference(
+      ref.txHash,
+      ref.outputIndex,
+      undefined,
+      undefined,
+      "V3",
+    );
+  } else {
+    builder.certificateScript(deployment.subscription.code, "V3");
+  }
+}
+
+// Tạo hai UTxO chứa CIP-33 reference script (registry + subscription) tại địa
+// chỉ của ví hiện tại. Provider chạy một lần sau mỗi lần đổi contract, rồi đặt
+// REF đã trả về vào REGISTRY_REFERENCE_UTXO / SUBSCRIPTION_REFERENCE_UTXO.
+// Output 0 là registry script, output 1 là subscription script.
+export async function deployReferenceScripts(
+  wallet: BrowserWallet,
+): Promise<{ txHash: string; registryRef: string; subscriptionRef: string }> {
+  const deployment = await getDeployment();
+  if (deployment.registryReference && deployment.subscriptionReference) {
+    throw new Error("Reference scripts are already configured for this deployment.");
+  }
+  const protocolParameters = await getProvider().fetchProtocolParameters();
+  const { builder, address, collateral, walletUtxos } = await buildBase(wallet);
+
+  const referenceAmount = (code: string): bigint => {
+    const minimum = getUtxoMinLovelace(
+      {
+        address,
+        amount: [lovelaceAsset(BigInt(1))],
+        scriptRef: code,
+      } as Parameters<typeof getUtxoMinLovelace>[0],
+      protocolParameters.coinsPerUtxoSize,
+    );
+    // Cộng đệm 1 ADA cho an toàn trước biến động tính size của serializer.
+    return minimum + BigInt(1_000_000);
+  };
+
+  builder
+    .txOut(address, [lovelaceAsset(referenceAmount(deployment.registryPolicy.code))])
+    .txOutReferenceScript(deployment.registryPolicy.code, "V3")
+    .txOut(address, [lovelaceAsset(referenceAmount(deployment.subscription.code))])
+    .txOutReferenceScript(deployment.subscription.code, "V3");
+  addWalletFunding(builder, walletUtxos, collateral, address);
+
+  const txHash = await signAndSubmit(builder, wallet);
+  return {
+    txHash,
+    registryRef: `${txHash}#0`,
+    subscriptionRef: `${txHash}#1`,
+  };
 }
 
 function addInlineOutput(
@@ -706,16 +843,18 @@ export async function initializeProtocol(wallet: BrowserWallet): Promise<string>
     builder
       .txIn(seedUtxo.input.txHash, seedUtxo.input.outputIndex, seedUtxo.output.amount, seedUtxo.output.address)
       .mintPlutusScriptV3()
-      .mint("1", deployment.registryPolicyId, "5355425641554c542d494e444558")
-      .mintingScript(deployment.registryPolicy.code)
+      .mint("1", deployment.registryPolicyId, "5355425641554c542d494e444558");
+    attachMintScript(builder, deployment, "registry");
+    builder
       .mintRedeemerValue(registryMintRedeemer, "JSON")
       .txOut(deployment.registryAddress, [
         lovelaceAsset(registryLovelace),
         { unit: deployment.registryUnit, quantity: "1" },
       ])
       .txOutInlineDatumValue(registryDatum, "JSON")
-      .registerStakeCertificate(deployment.rewardAddress)
-      .certificateScript(deployment.subscription.code, "V3")
+      .registerStakeCertificate(deployment.rewardAddress);
+    attachCertificateScript(builder, deployment);
+    builder
       .certificateRedeemerValue(subscriptionRedeemers.certificate, "JSON")
       .requiredSignerHash(paymentKeyHash)
       .invalidBefore(validity.start)
@@ -785,15 +924,18 @@ export async function subscribe(wallet: BrowserWallet, budgetAda: string): Promi
       .spendingPlutusScriptV3()
       .txIn(registry.input.txHash, registry.input.outputIndex, registry.output.amount, registry.output.address)
       .txInInlineDatumPresent()
-      .txInRedeemerValue(registrySpendRedeemer, "JSON")
-      .txInScript(deployment.registryPolicy.code)
+      .txInRedeemerValue(registrySpendRedeemer, "JSON");
+    attachSpendingScript(builder, deployment, "registry");
+    builder
       .mintPlutusScriptV3()
-      .mint("1", deployment.subscriptionHash, referenceName)
-      .mintingScript(deployment.subscription.code)
+      .mint("1", deployment.subscriptionHash, referenceName);
+    attachMintScript(builder, deployment, "subscription");
+    builder
       .mintRedeemerValue(subscribeRedeemer(paymentKeyHash), "JSON")
       .mintPlutusScriptV3()
-      .mint("1", deployment.subscriptionHash, userName)
-      .mintingScript(deployment.subscription.code)
+      .mint("1", deployment.subscriptionHash, userName);
+    attachMintScript(builder, deployment, "subscription");
+    builder
       .mintRedeemerValue(subscribeRedeemer(paymentKeyHash), "JSON");
 
     addInlineOutput(
@@ -888,12 +1030,14 @@ export async function cancelSubscription(wallet: BrowserWallet, vault: VaultReco
   builder
     .txIn(userToken.input.txHash, userToken.input.outputIndex, userToken.output.amount, userToken.output.address)
     .mintPlutusScriptV3()
-    .mint("-1", deployment.subscriptionHash, referenceName)
-    .mintingScript(deployment.subscription.code)
+    .mint("-1", deployment.subscriptionHash, referenceName);
+  attachMintScript(builder, deployment, "subscription");
+  builder
     .mintRedeemerValue(subscriptionRedeemers.burnPair, "JSON")
     .mintPlutusScriptV3()
-    .mint("-1", deployment.subscriptionHash, userName)
-    .mintingScript(deployment.subscription.code)
+    .mint("-1", deployment.subscriptionHash, userName);
+  attachMintScript(builder, deployment, "subscription");
+  builder
     .mintRedeemerValue(subscriptionRedeemers.burnPair, "JSON")
     .txOut(refundAddress, [lovelaceAsset(vault.balance)])
     .requiredSignerHash(holder)
@@ -908,6 +1052,7 @@ export async function cancelSubscription(wallet: BrowserWallet, vault: VaultReco
     `${vault.utxo.input.txHash}#${vault.utxo.input.outputIndex}`,
     `${userToken.input.txHash}#${userToken.input.outputIndex}`,
     `${collateral.input.txHash}#${collateral.input.outputIndex}`,
+    ...referenceRefs(deployment),
   ]);
   builder.selectUtxosFrom(walletUtxos.filter(
     (utxo) => !excluded.has(`${utxo.input.txHash}#${utxo.input.outputIndex}`),
@@ -931,14 +1076,25 @@ export async function chargeVaults(wallet: BrowserWallet, vaults: VaultRecord[])
     }
   }
 
-  const totalFee = vaults.reduce((sum, vault) => sum + feeForNextCycle(vault.cycles), BigInt(0));
+  // Sắp xếp vaults theo (txHash, outputIndex) — đúng thứ tự ledger sắp xếp
+  // transaction.inputs. Nhờ vậy output tiếp tục (tạo theo thứ tự này) khớp
+  // 1-1 với member inputs và on-chain duyệt song song O(N) một vòng duy nhất
+  // thay vì filter lại toàn bộ outputs cho từng vault như trước.
+  const sortedVaults = [...vaults].sort((a, b) => {
+    if (a.utxo.input.txHash !== b.utxo.input.txHash) {
+      return a.utxo.input.txHash < b.utxo.input.txHash ? -1 : 1;
+    }
+    return a.utxo.input.outputIndex - b.utxo.input.outputIndex;
+  });
+
+  const totalFee = sortedVaults.reduce((sum, vault) => sum + feeForNextCycle(vault.cycles), BigInt(0));
 
   const notBefore = Math.max(...vaults.map((vault) => vault.nextChargeAt));
 
   return signAndSubmitWithValidity(async (rawValidity) => {
     const validity = validityNotBefore(rawValidity, notBefore);
     const { builder, address, collateral, walletUtxos } = await buildBase(wallet);
-    for (const vault of vaults) {
+    for (const vault of sortedVaults) {
       const datum = utxoDatum(vault.utxo);
       const nextDue = validity.endTime + CYCLE_MS;
       addVaultInput(builder, deployment, vault, subscriptionRedeemers.charge);
@@ -954,8 +1110,9 @@ export async function chargeVaults(wallet: BrowserWallet, vaults: VaultRecord[])
     }
     builder
       .withdrawalPlutusScriptV3()
-      .withdrawal(deployment.rewardAddress, "0")
-      .withdrawalScript(deployment.subscription.code)
+      .withdrawal(deployment.rewardAddress, "0");
+    attachWithdrawalScript(builder, deployment);
+    builder
       .withdrawalRedeemerValue(subscriptionRedeemers.batchCollect, "JSON")
       .txOut(deployment.providerAddress, [lovelaceAsset(totalFee)])
       .requiredSignerHash(getProviderPaymentKeyHash())

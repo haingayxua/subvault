@@ -23,6 +23,12 @@ export type RegistrySeed = {
   outputIndex: number;
 };
 
+// UTxO chứa CIP-33 reference script (registry hoặc subscription).
+export type ReferenceScriptUtxo = {
+  txHash: string;
+  outputIndex: number;
+};
+
 export type Deployment = {
   providerAddress: string;
   registrySeed: RegistrySeed;
@@ -34,6 +40,10 @@ export type Deployment = {
   scriptAddress: string;
   rewardAddress: string;
   registryUnit: string;
+  // CIP-33: khi cấu hình, builder dùng reference script thay vì inline
+  // (giảm phí ~0.25-0.35 ADA/tx spend/mint/withdraw có script witness).
+  registryReference?: ReferenceScriptUtxo;
+  subscriptionReference?: ReferenceScriptUtxo;
 };
 
 type BlueprintValidator = {
@@ -50,15 +60,34 @@ let deployment: Deployment | undefined;
 
 export function getProvider(): BlockfrostProvider {
   if (!provider) {
-    const projectId = process.env.NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID?.trim()
-      || process.env.BLOCKFROST_PREPROD_PROJECT_ID?.trim()
-      || process.env.BLOCKFROST_API_KEY?.trim();
-    if (!projectId) {
-      throw new Error(
-        "Missing Blockfrost project ID. Set NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID or BLOCKFROST_PREPROD_PROJECT_ID.",
+    // Demeter (Blockfrost port): Mesh không gửi header khi dùng base URL,
+    // nên đưa API key làm first label của host theo tài liệu Demeter.
+    // Thứ tự ưu tiên: base URL tùy chỉnh > Demeter key > Blockfrost project ID.
+    const demeterKey =
+      process.env.NEXT_PUBLIC_DEMETER_API_KEY?.trim() ||
+      process.env.DEMETER_BLOCKFROST_PREPROD_KEY?.trim() ||
+      process.env.DEMETER_API_KEY?.trim();
+    const customBaseUrl =
+      process.env.NEXT_PUBLIC_BLOCKFROST_API_BASE_URL?.trim() ||
+      process.env.BLOCKFROST_API_BASE_URL?.trim();
+    if (customBaseUrl) {
+      provider = new BlockfrostProvider(customBaseUrl.replace(/\/+$/, ""));
+    } else if (demeterKey) {
+      provider = new BlockfrostProvider(
+        `https://${demeterKey}.cardano-preprod.blockfrost-m1.dmtr.host/api/v0`,
       );
+    } else {
+      const projectId =
+        process.env.NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID?.trim() ||
+        process.env.BLOCKFROST_PREPROD_PROJECT_ID?.trim() ||
+        process.env.BLOCKFROST_API_KEY?.trim();
+      if (!projectId) {
+        throw new Error(
+          "Missing provider credentials. Set DEMETER_API_KEY (Demeter Blockfrost port) or NEXT_PUBLIC_BLOCKFROST_PREPROD_PROJECT_ID.",
+        );
+      }
+      provider = new BlockfrostProvider(projectId);
     }
-    provider = new BlockfrostProvider(projectId);
   }
   return provider;
 }
@@ -98,6 +127,25 @@ function requiredRegistrySeed(): RegistrySeed {
   const outputIndex = Number(match[2]);
   if (!Number.isSafeInteger(outputIndex)) {
     throw new Error("REGISTRY_SEED_UTXO has an invalid output index.");
+  }
+  return { txHash: match[1].toLowerCase(), outputIndex };
+}
+
+// Parse cấu hình reference UTxO dạng <txHash>#<index>; vắng mặt thì undefined.
+function optionalReferenceUtxo(...names: string[]): ReferenceScriptUtxo | undefined {
+  const raw = names
+    .map((name) => process.env[name]?.trim())
+    .find((value) => value);
+  if (!raw) return undefined;
+  const match = /^([0-9a-fA-F]{64})#(0|[1-9]\d*)$/.exec(raw);
+  if (!match) {
+    throw new Error(
+      "Reference script UTxO must use the form <64-hex-tx-hash>#<output-index>.",
+    );
+  }
+  const outputIndex = Number(match[2]);
+  if (!Number.isSafeInteger(outputIndex)) {
+    throw new Error("Reference script UTxO has an invalid output index.");
   }
   return { txHash: match[1].toLowerCase(), outputIndex };
 }
@@ -147,6 +195,7 @@ export async function getDeployment(): Promise<Deployment> {
 
   const registrySeed = requiredRegistrySeed();
   const blueprint = await loadBlueprint();
+  // Tham số thứ tư là base_fee dùng chống griefing ở registry spend.
   const registryParams = [
     providerAddressParts.pubKeyHash,
     REGISTRY_TOKEN_NAME,
@@ -154,6 +203,7 @@ export async function getDeployment(): Promise<Deployment> {
       alternative: 0,
       fields: [registrySeed.txHash, registrySeed.outputIndex],
     },
+    Number(BASE_CYCLE_FEE),
   ] as unknown as Parameters<typeof applyParamsToScript>[1];
   const registryCode = applyParamsToScript(
     findValidator(blueprint, ".registry_policy.mint"),
@@ -201,6 +251,14 @@ export async function getDeployment(): Promise<Deployment> {
     scriptAddress,
     rewardAddress: serializeRewardAddress(subscriptionHash, true, NETWORK_ID),
     registryUnit: registryPolicyId + REGISTRY_TOKEN_NAME,
+    registryReference: optionalReferenceUtxo(
+      "NEXT_PUBLIC_REGISTRY_REFERENCE_UTXO",
+      "REGISTRY_REFERENCE_UTXO",
+    ),
+    subscriptionReference: optionalReferenceUtxo(
+      "NEXT_PUBLIC_SUBSCRIPTION_REFERENCE_UTXO",
+      "SUBSCRIPTION_REFERENCE_UTXO",
+    ),
   };
   return deployment;
 }

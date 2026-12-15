@@ -438,6 +438,27 @@ export default function SubvaultApp() {
     );
   }
 
+  function deployReferenceScripts() {
+    if (!wallet || !isProvider) {
+      setNotice("Connect the configured provider wallet to deploy reference scripts.");
+      return;
+    }
+    void (async () => {
+      setBusy(true);
+      try {
+        const builder = await createTxBuilder();
+        const refs = await builder.deployReferenceScripts();
+        setNotice(
+          `Reference scripts deployed in ${refs.txHash}. Set REGISTRY_REFERENCE_UTXO=${refs.registryRef} and SUBSCRIPTION_REFERENCE_UTXO=${refs.subscriptionRef} (plus NEXT_PUBLIC_ variants), then restart the app.`,
+        );
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : "Deploy reference scripts failed.");
+      } finally {
+        setBusy(false);
+      }
+    })();
+  }
+
   function initializeRegistry() {
     if (!wallet || !isProvider) {
       setNotice("Connect the configured provider wallet to initialize the registry.");
@@ -525,6 +546,7 @@ export default function SubvaultApp() {
           <div className="page-intro">
             <div><div className="eyebrow"><span className="eyebrow-dot" />SUBVAULT PROTOCOL <span className="intro-separator">/</span> {section === "member" ? "MEMBERSHIP" : "OPERATIONS"}</div><h1>{section === "member" ? "Your membership" : "Provider dashboard"}</h1><p>{section === "member" ? "One small deposit. Your membership, always on." : "A real-time view of every subscription vault."}</p></div>
             {section === "member" ? <button className="button button-primary" disabled={busy || !wallet || !initialized || protocolState.kind !== "ready"} onClick={() => setDialog("subscribe")}><Icon name="plus" size={16} />Subscribe to a plan</button> : protocolState.kind === "uninitialized" ? <button className="button button-primary" disabled={busy || !isProvider} onClick={initializeRegistry}><Icon name="spark" size={16} />Initialize registry</button> : protocolState.kind === "ready" ? <button className="button button-primary" disabled={busy || !isProvider || eligibleCount === 0} onClick={collectBatch}><Icon name="bolt" size={16} />Collect eligible <span className="button-count">{eligibleCount}</span></button> : null}
+            {section === "provider" && <button className="button" disabled={busy || !isProvider} onClick={deployReferenceScripts}>Deploy reference scripts</button>}
           </div>
 
           {section === "member" ? (

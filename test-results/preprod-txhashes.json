@@ -1,93 +1,93 @@
 {
   "network": "preprod",
-  "updatedAt": "2026-12-14T15:08:21.204Z",
+  "updatedAt": "2026-12-15T06:34:24.509Z",
   "transactions": {
     "initializeRegistry": {
-      "txHash": "ceb7d68c246cfbd4663b1f637b9ae30d7d96c079c93ff1143f6103754a42dd0e",
-      "feeLovelace": "566375",
+      "txHash": "c148bc711860c7d11471d0391a6639a1e3544010c162ec2b5692a515b5377184",
+      "feeLovelace": "333910",
       "exUnits": {
-        "memory": "175848",
-        "cpu": "55020717"
+        "memory": "157615",
+        "cpu": "52701122"
       },
-      "confirmedAt": "2026-12-14T14:43:36.917Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/ceb7d68c246cfbd4663b1f637b9ae30d7d96c079c93ff1143f6103754a42dd0e",
+      "confirmedAt": "2026-12-15T04:57:03.491Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/c148bc711860c7d11471d0391a6639a1e3544010c162ec2b5692a515b5377184",
       "note": "Seed one-shot"
     },
     "subscribe": {
-      "txHash": "8baf307cf7b1cc38f8f54cf5e4061b6044070fcfb4049ca90b7e0c291e16367c",
-      "feeLovelace": "646162",
+      "txHash": "46dda0458885b21bca8bd2e964fed8a7767327347abf01b91902afb7544cde2b",
+      "feeLovelace": "413567",
       "exUnits": {
-        "memory": "919865",
-        "cpu": "314182165"
+        "memory": "878730",
+        "cpu": "311295571"
       },
-      "confirmedAt": "2026-12-14T15:06:46.623Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/8baf307cf7b1cc38f8f54cf5e4061b6044070fcfb4049ca90b7e0c291e16367c",
+      "confirmedAt": "2026-12-15T06:22:55.564Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/46dda0458885b21bca8bd2e964fed8a7767327347abf01b91902afb7544cde2b",
       "note": "Đúng 10 ADA kỳ 1"
     },
     "topUp": {
-      "txHash": "b67943bc917d7514bbba65a9fea73d374bf7e118c09b145d13cb12083b74ee32",
-      "feeLovelace": "472233",
+      "txHash": "739761893f7fc30f3118a4c1043494f9b67fc79ffd5ffccc82ca40529f16763e",
+      "feeLovelace": "304589",
       "exUnits": {
-        "memory": "320814",
-        "cpu": "104024889"
+        "memory": "295274",
+        "cpu": "102162069"
       },
-      "confirmedAt": "2026-12-14T15:07:43.016Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/b67943bc917d7514bbba65a9fea73d374bf7e118c09b145d13cb12083b74ee32",
+      "confirmedAt": "2026-12-15T05:00:42.472Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/739761893f7fc30f3118a4c1043494f9b67fc79ffd5ffccc82ca40529f16763e",
       "note": "Không đổi datum"
     },
     "cancel": {
-      "txHash": "61ce6a3cc7c3b12c09f377d93cb456ad9e24109ccde03c98e738ed46441d0a8b",
-      "feeLovelace": "478343",
+      "txHash": "ffd851f68e1dec1f32b087d59d63ca5c9bde5495578d646ee0ab112ab7e7943f",
+      "feeLovelace": "310413",
       "exUnits": {
-        "memory": "412877",
-        "cpu": "121204578"
+        "memory": "383505",
+        "cpu": "118439141"
       },
-      "confirmedAt": "2026-12-14T15:08:21.202Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/61ce6a3cc7c3b12c09f377d93cb456ad9e24109ccde03c98e738ed46441d0a8b",
+      "confirmedAt": "2026-12-15T05:01:31.958Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/ffd851f68e1dec1f32b087d59d63ca5c9bde5495578d646ee0ab112ab7e7943f",
       "note": "Burn cặp 100/222"
     },
     "chargeOnTime": {
-      "txHash": "bc9f7c4b2bbde75510231015acf44309fc7ddde9977da5100b66f08f19adfaba",
-      "feeLovelace": "585708",
+      "txHash": "cf97ca7a6d5a9d12bb26464777a8c5804bd2df8ec72f5e1b92af925a4b86ab0c",
+      "feeLovelace": "324728",
       "exUnits": {
-        "memory": "1110694",
-        "cpu": "418406344"
+        "memory": "456320",
+        "cpu": "177542418"
       },
-      "confirmedAt": "2026-12-11T14:42:59.064Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/bc9f7c4b2bbde75510231015acf44309fc7ddde9977da5100b66f08f19adfaba",
+      "confirmedAt": "2026-12-15T05:26:38.143Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/cf97ca7a6d5a9d12bb26464777a8c5804bd2df8ec72f5e1b92af925a4b86ab0c",
       "note": "Có ít nhất một lần chạm tier giảm giá"
     },
     "collectSingle": {
-      "txHash": "044b46a2b327c354e2dc9420ba96046fa21d2a6ac389ba4c5727a7b8ee14e6b0",
-      "feeLovelace": "581819",
+      "txHash": "98042f01ecedb67fe58272563d51cf339b2612e25987307122d2a89f406db4f0",
+      "feeLovelace": "322770",
       "exUnits": {
-        "memory": "1071224",
-        "cpu": "395452521"
+        "memory": "436801",
+        "cpu": "166004585"
       },
-      "confirmedAt": "2026-12-11T13:30:06.770Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/044b46a2b327c354e2dc9420ba96046fa21d2a6ac389ba4c5727a7b8ee14e6b0",
+      "confirmedAt": "2026-12-15T05:39:32.419Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/98042f01ecedb67fe58272563d51cf339b2612e25987307122d2a89f406db4f0",
       "note": "Subscribe rồi collect đúng 1 vault"
     },
     "chargeLate": {
-      "txHash": null,
-      "feeLovelace": null,
+      "txHash": "9a70e686baad49cb20083eede002c115b44f61f5525630168c5402dbe8353aa3",
+      "feeLovelace": "322770",
       "exUnits": {
-        "memory": null,
-        "cpu": null
+        "memory": "436801",
+        "cpu": "166004585"
       },
-      "confirmedAt": null,
-      "explorerUrl": null,
+      "confirmedAt": "2026-12-15T06:03:57.047Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/9a70e686baad49cb20083eede002c115b44f61f5525630168c5402dbe8353aa3",
       "note": "Chỉ thu 1 kỳ"
     },
     "batchCollect": {
-      "txHash": "0d4ef25f09aec17df3618712c109a064b2c0525a8e8ae7a7c0d44f3cccd012d7",
-      "feeLovelace": "784897",
+      "txHash": "9275095ddd1e891947d1dc778451c2eb1c640d166b26f66360e821bfcff50c4f",
+      "feeLovelace": "401052",
       "exUnits": {
-        "memory": "3118218",
-        "cpu": "1173574412"
+        "memory": "1096517",
+        "cpu": "424764577"
       },
-      "confirmedAt": "2026-12-14T14:45:33.342Z",
-      "explorerUrl": "https://preprod.cexplorer.io/tx/0d4ef25f09aec17df3618712c109a064b2c0525a8e8ae7a7c0d44f3cccd012d7",
+      "confirmedAt": "2026-12-15T06:34:24.506Z",
+      "explorerUrl": "https://preprod.cexplorer.io/tx/9275095ddd1e891947d1dc778451c2eb1c640d166b26f66360e821bfcff50c4f",
       "note": "Chính xác 3 vault"
     }
   }
