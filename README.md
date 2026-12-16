@@ -659,14 +659,3 @@ Transaction đã submit nhưng chưa được index. Chờ vài giây rồi th�
 Đảm bảo địa chỉ wallet đang kết nối trùng với `APP_WALLET_ADDRESS`/`NEXT_PUBLIC_APP_WALLET_ADDRESS`.
 
 ---
-
-## Giới hạn hiện tại
-
-- **Chỉ hỗ trợ Cardano Preprod**; chưa cấu hình mainnet.
-- Không có backend database hoặc persistence ngoài Cardano.
-- Không có cơ chế recovery tự động cho transaction pending.
-- **Project ID của browser vẫn cần được public** để MeshJS đọc chain.
-- Luồng giao dịch cần được kiểm thử end-to-end trên Preprod trước khi coi là production-ready.
-- README không thay thế audit smart contract hoặc review bảo mật chuyên sâu.
-
----
