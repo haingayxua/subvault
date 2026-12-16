@@ -1,10 +1,6 @@
 <div align="center">
-
-  ![Subvault Logo](data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIiIGhlaWdodD0iNjEiIHZpZXdCb3g9IjAgMCAzMiA2MSI+PHBhdGggZD0iTTQgMGMwIDAgMCAwIDAgMCAwIDUuNCAwLjYgMCAwLjYgMSAwIDAgMiw2LjggMiw2LjggMSAwLjYgMS4yIDEuMi0xLjIgMi4yLTEuMi0yLjIgMS4yLTEuNiAyLjIgMS42LTEuNi0yLjIgMS42LTEuNi0yLjIgMS42LTEuNi0yLjIgMS42LTEuNi0yLjIgMS42LTEuNi0yLjIgMS42LTEuNi0Mi4yIDIuMi0xLjIgMi4yLTEuNi0yLjIgMS42QzQgNCA0IDBoMXoiIGZpbGw9InJvdW5kIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMiIvPjwvc3ZnPg==)
-
   <h1 style="margin: 0.5em 0;">Subvault</h1>
   <p style="margin: 0.5em 0; color: #666;">Ứng dụng quản lý đăng ký theo chu kỳ trên Cardano Preprod</p>
-
 </div>
 
 # Subvault
